@@ -1,8 +1,7 @@
 const MODEL_ID = "fal-ai/vidu/q4/image-to-video";
 const MAX_IMAGE_DATA_LENGTH = 5000000;
-const ALLOWED_DURATIONS = new Set([5, 8, 10]);
-const ALLOWED_RESOLUTIONS = new Set(["540p", "720p"]);
-
+const ALLOWED_DURATIONS = new Set([5, 8, 10, 12]);
+const ALLOWED_RESOLUTIONS = new Set(["480p"]);
 const PRICES = {
   standard: {
     "5-540p": 189, "5-720p": 209,
@@ -356,225 +355,224 @@ async function moderateContent(env, prompt, imageData) {
 
 async function handleRequest(request, env, path) {
   if (request.method !== "POST") {
-    return json({ error: "Метод не поддерживается." }, 405);
+    return json({ error: "Метод не поддерживается" }, 405);
   }
 
-  if (!env.FAL_KEY || !env.TRENDVIDEO_ACCESS_CODE) {
-    return json({
-      error: "Сервер ещё не настроен. Проверь секреты."
-    }, 503);
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== "https://trendvideo-ai.trendvideo-ai.workers.dev") {
+    return json({ error: "Запрос запрещён" }, 403);
   }
 
-  let body;
+  if (!env.MIXMEDIA_API_KEY || !env.TRENDVIDEO_ACCESS_CODE) {
+    return json({ error: "Не настроены секреты сервера" }, 500);
+  }
 
   try {
-    body = await request.json();
-  } catch {
-    return json({ error: "Некорректный JSON." }, 400);
-  }
+    const body = await request.json();
 
-  if (body.accessCode !== env.TRENDVIDEO_ACCESS_CODE) {
-    return json({ error: "Неверный защитный код." }, 403);
-  }
+    if (body.accessCode !== env.TRENDVIDEO_ACCESS_CODE) {
+      return json({ error: "Неверный код доступа" }, 403);
+    }
 
-  const headers = {
-    Authorization: `Key ${env.FAL_KEY}`,
-    "Content-Type": "application/json"
-  };
+    const headers = {
+      Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
+    };
 
-  try {
     if (path === "/api/start-generation") {
       const { imageData, prompt, duration, resolution } = body;
-
-      if (
-        typeof imageData !== "string" ||
-        imageData.length > MAX_IMAGE_DATA_LENGTH ||
-        !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageData)
-      ) {
-        return json({ error: "Некорректная фотография." }, 400);
+if (
+  typeof taskId !== "string" ||
+  !/^[A-Za-z0-9_-]{1,200}$/.test(taskId)
+) {
+      return json({ error: "Необходимо загрузить фотографию" }, 400);
       }
 
-      if (
-        typeof prompt !== "string" ||
-        !prompt.trim() ||
-        prompt.length > 5000
-      ) {
-        return json({ error: "Проверь описание видео." }, 400);
+      if (imageData.length > MAX_IMAGE_DATA_LENGTH) {
+        return json({ error: "Фотография слишком большая" }, 400);
+      }
+
+      if (typeof prompt !== "string" || !prompt.trim()) {
+        return json({ error: "Не указан текст задания" }, 400);
       }
 
       if (!ALLOWED_DURATIONS.has(Number(duration))) {
-        return json({ error: "Недопустимая длительность." }, 400);
+        return json({ error: "Недопустимая длительность видео" }, 400);
       }
 
       if (!ALLOWED_RESOLUTIONS.has(resolution)) {
-        return json({ error: "Недопустимое качество." }, 400);
+        return json({ error: "Недопустимое разрешение" }, 400);
       }
 
       if (!env.OPENAI_API_KEY) {
-        return json({
-          error: "Проверка безопасности не настроена."
-        }, 503);
+        return json({ error: "Не настроена проверка безопасности" }, 500);
       }
 
-      const isBlocked = await moderateContent(
-        env,
-        prompt.trim(),
-        imageData
+      const flagged = await moderateContent(env, prompt, imageData);
+
+      if (flagged) {
+        return json({ error: "Фото или описание не прошли проверку безопасности" }, 400);
+      }
+
+      const match = imageData.match(
+        /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
       );
 
-      if (isBlocked) {
-        return json({
-          error: "Фотография или описание нарушают правила безопасности. Попробуйте другое изображение или описание."
-        }, 400);
+      if (!match) {
+        return json({ error: "Неподдерживаемый формат фотографии" }, 400);
       }
 
-      const response = await fetch(
-        `https://queue.fal.run/${MODEL_ID}`,
+      const mimeType = match[1];
+      const base64 = match[2];
+
+      let bytes;
+      try {
+        const binary = atob(base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } catch {
+        return json({ error: "Не удалось прочитать фотографию" }, 400);
+      }
+
+      const extension = mimeType === "image/png"
+        ? "png"
+        : mimeType === "image/webp"
+          ? "webp"
+          : "jpg";
+
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob([bytes], { type: mimeType }),
+        `photo.${extension}`
+      );
+
+      const uploadResponse = await fetch(
+        "https://mixmedia.tech/api/v1/files/upload",
         {
           method: "POST",
           headers,
+          body: form
+        }
+      );
+
+      const uploadData = await uploadResponse.json();
+
+      if (!uploadResponse.ok || !uploadData.data?.url) {
+        return json({
+          error: uploadData.msg || "Не удалось загрузить фотографию в MixMedia"
+        }, uploadResponse.status || 502);
+      }
+
+      const taskResponse = await fetch(
+        "https://mixmedia.tech/api/v1/jobs/createTask",
+        {
+          method: "POST",
+          headers: {
+            ...headers,
+            "Content-Type": "application/json"
+          },
           body: JSON.stringify({
-            image_url: imageData,
-            prompt: prompt.trim(),
-            duration: Number(duration),
-            resolution,
-            enable_safety_checker: true
+            model: "seedance-1.0-pro-fast",
+            input: {
+              prompt: prompt.trim(),
+              first_frame_url: uploadData.data.url,
+              resolution,
+              duration: String(duration),
+              aspect_ratio: "9:16",
+              camera_fixed: false
+            }
           })
         }
       );
 
-      const data = await response.json().catch(() => ({}));
+      const taskData = await taskResponse.json();
+      const taskId = taskData.data?.taskId;
 
-      if (!response.ok) {
-        return json({ error: errorMessage(data) }, response.status);
-      }
-
-      const requestId = data.request_id || data.requestId;
-
-      if (!requestId) {
+      if (!taskResponse.ok || !taskId) {
         return json({
-          error: "fal.ai не вернул номер задания."
-        }, 502);
+          error: taskData.msg || "MixMedia не смог создать задачу"
+        }, taskResponse.status || 502);
       }
 
-      return json({ requestId });
+      return json({
+        requestId: taskId,
+        status: "IN_QUEUE"
+      });
     }
 
     if (path === "/api/generation-status") {
-      const { requestId } = body;
+      const taskId = body.requestId;
 
       if (
-        typeof requestId !== "string" ||
-        !/^[a-f0-9-]{36}$/i.test(requestId)
+        typeof taskId !== "string" ||
+        !/^task_[A-Za-z0-9_-]{5,200}$/.test(taskId)
       ) {
+        return json({ error: "Некорректный номер задания" }, 400);
+      }
+
+      const statusResponse = await fetch(
+        `https://mixmedia.tech/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
+        { headers }
+      );
+
+      const statusData = await statusResponse.json();
+      const task = statusData.data;
+
+      if (!statusResponse.ok || !task) {
         return json({
-          error: "Некорректный номер задания."
-        }, 400);
+          error: statusData.msg || "Не удалось проверить статус задания"
+        }, statusResponse.status || 502);
       }
 
-      const baseUrl =
-        `https://queue.fal.run/${MODEL_ID}/requests/${requestId}`;
-
-      const statusResponse = await fetch(`${baseUrl}/status`, {
-        headers
-      });
-
-      const statusData = await statusResponse.json().catch(() => ({}));
-
-      if (!statusResponse.ok) {
-        return json({ error: errorMessage(statusData) }, 502);
-      }
-
-      if (statusData.status === "IN_QUEUE") {
-        return json({
-          status: "IN_QUEUE",
-          queuePosition: statusData.queue_position ?? null
-        });
-      }
-
-      if (statusData.status === "IN_PROGRESS") {
-        return json({ status: "IN_PROGRESS" });
-      }
-
-      if (statusData.status === "FAILED") {
+      if (task.state === "fail") {
         return json({
           status: "FAILED",
-          error: statusData.error || "Не удалось создать видео."
+          error: task.failMsg || "Генерация не удалась"
         });
       }
 
-      if (statusData.status === "COMPLETED") {
-        const resultResponse = await fetch(baseUrl, { headers });
-        const resultData = await resultResponse.json().catch(() => ({}));
+      if (task.state === "success") {
+        let result = task.resultJson;
 
-        if (!resultResponse.ok) {
-          return json({ error: errorMessage(resultData) }, 502);
+        if (typeof result === "string") {
+          try {
+            result = JSON.parse(result);
+          } catch {
+            result = {};
+          }
         }
 
-        const videoUrl = resultData.video?.url;
+        const videoUrl =
+          result?.videos?.[0]?.url ||
+          result?.resultUrls?.[0];
 
         if (!videoUrl) {
           return json({
             status: "FAILED",
-            error: "fal.ai не вернул ссылку на видео."
+            error: "MixMedia завершил задачу, но не вернул ссылку на видео"
           });
         }
 
-        return json({ status: "COMPLETED", videoUrl });
+        return json({
+          status: "COMPLETED",
+          videoUrl
+        });
       }
 
       return json({
-        status: "FAILED",
-        error: "Неизвестный статус задания."
+        status: task.state === "waiting" || task.state === "queuing"
+          ? "IN_QUEUE"
+          : "IN_PROGRESS"
       });
     }
 
-    return json({ error: "Маршрут не найден." }, 404);
+    return json({ error: "Неизвестный запрос" }, 404);
 
-  } catch {
+  } catch (error) {
     return json({
-      error: "Ошибка соединения с fal.ai."
-    }, 502);
+      error: error?.message || "Внутренняя ошибка сервера"
+    }, 500);
   }
 }
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-
-if (url.pathname === "/api/health") {
-  try {
-    await env.DB.prepare("SELECT 1").first();
-
-    return json({
-      ok: true,
-      service: "trendvideo-ai",
-      database: "connected"
-    });
-  } catch {
-    return json({
-      ok: false,
-      service: "trendvideo-ai",
-      database: "error"
-    }, 503);
-  }
-}
-if (url.pathname === "/api/support") {
-  return sendSupportMessage(request, env);
-}
-  if (url.pathname === "/api/order") {
-  return getOrder(request, env);
-  }  if (url.pathname === "/api/create-order") {
-      return createOrder(request, env);
-    }
-
-    if (
-      url.pathname === "/api/start-generation" ||
-      url.pathname === "/api/generation-status"
-    ) {
-      return handleRequest(request, env, url.pathname);
-    }
-
-    return env.ASSETS.fetch(request);
-  }
-};
