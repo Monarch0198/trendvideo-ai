@@ -423,9 +423,7 @@ if (
       if (!env.OPENAI_API_KEY) {
         return json({ error: "Не настроена проверка безопасности" }, 500);
       }
-
-      const flagged = await moderateContent(env, prompt, imageData);
-
+      const flagged = await moderateContent(env, prompt, [imageData]);
       if (flagged) {
         return json({ error: "Фото или описание не прошли проверку безопасности" }, 400);
       }
