@@ -1,4 +1,4 @@
-const MODEL_ID = "fal-ai/vidu/q4/image-to-video";
+model: "seedance-1.0-pro-fast",
 const MAX_IMAGE_DATA_LENGTH = 5000000;
 const ALLOWED_DURATIONS = new Set([5, 8, 10, 12]);
 const ALLOWED_RESOLUTIONS = new Set(["480p", "720p"]);
