@@ -1465,9 +1465,11 @@ generate.addEventListener('click', async () => {
   return;
 
   if (!selectedFile || busy) return;
-const prompt = (
-  selectedTrendPrompt || promptBox.value
-).trim();
+const userDescription = promptBox.value.trim();
+
+const prompt = selectedTrendPrompt
+  ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
+  : userDescription;
   const accessCode = accessCodeBox.value.trim();
 
   if (!prompt) {
