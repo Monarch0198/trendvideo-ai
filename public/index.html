@@ -1040,9 +1040,35 @@ updateGenerateButton();
   estimatePrice();
 });
   function estimatePrice() {
+  const prices = {
+    standard: {
+      "5-480p": 39, "5-720p": 59,
+      "8-480p": 59, "8-720p": 79,
+      "10-480p": 69, "10-720p": 89,
+      "12-480p": 89, "12-720p": 99
+    },
+    custom: {
+      "5-480p": 39, "5-720p": 59,
+      "8-480p": 59, "8-720p": 79,
+      "10-480p": 69, "10-720p": 89,
+      "12-480p": 89, "12-720p": 99
+    },
+    animate: {
+      "5-480p": 19, "5-720p": 29,
+      "8-480p": 29, "8-720p": 39,
+      "10-480p": 39, "10-720p": 49,
+      "12-480p": 49, "12-720p": 59
+    }
+  };
+
+  const seconds = Number(durationBox.value);
+  const quality = qualityBox.value;
+  const price = prices[activeMode][`${seconds}-${quality}`];
+
   document.getElementById('priceEstimate').textContent =
-  'Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.';
-return { price: null };
+    `Стоимость выбранного видео: ${price} ₽. Генерация пока отключена.`;
+
+  return { price };
   }
   durationBox.addEventListener('change', estimatePrice);
 qualityBox.addEventListener('change', estimatePrice);
