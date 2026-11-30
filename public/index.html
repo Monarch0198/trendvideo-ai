@@ -1394,8 +1394,7 @@ async function waitForVideo(requestId, accessCode) {
 
     if (data.status === 'IN_QUEUE') {
       showStatus(
-        `Задание в очереди fal.ai. Место: ${data.queuePosition ?? '—'}.`
-      );
+       `Задание в очереди на обработку. Место: ${data.queuePosition ?? '—'}.`
       continue;
     }
 
