@@ -1450,8 +1450,9 @@ generate.addEventListener('click', async () => {
   return;
 
   if (!selectedFile || busy) return;
-
-  const prompt = promptBox.value.trim();
+const prompt = (
+  selectedTrendPrompt || promptBox.value
+).trim();
   const accessCode = accessCodeBox.value.trim();
 
   if (!prompt) {
