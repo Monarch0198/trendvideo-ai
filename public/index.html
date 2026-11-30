@@ -1054,32 +1054,6 @@ animatePhotoBtn.addEventListener('click', () => {
   estimatePrice();
 });
 
-  animatePhotoBtn.addEventListener('click', () => {
-  const opening = animatePhotoPanel.hidden;
-
-  animatePhotoPanel.hidden = !opening;
-  customIdeaPanel.hidden = true;
-
-  animatePhotoBtn.classList.toggle('active', opening);
-  customIdeaBtn.classList.remove('active');
-
-  standardPhotoCard.style.display = 'none';
-  trendsCard.style.display = 'block';
-
-  document.querySelectorAll('.trend').forEach((item) => {
-    item.classList.remove('active');
-  });
-if (opening) {
-    promptBox.value = '';
-    selectedTrendPrompt = '';
-}
-updateSecondCharacterVisibility();
-  updateRomanceVisibility();
-  updateRoyalVisibility();
-activeMode = opening ? 'animate' : 'standard';
-updateGenerateButton();
-  estimatePrice();
-});
   function estimatePrice() {
   const prices = {
     standard: {
