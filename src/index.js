@@ -381,11 +381,11 @@ async function handleRequest(request, env, path) {
     if (path === "/api/start-generation") {
       const { imageData, prompt, duration, resolution } = body;
 if (
-  typeof taskId !== "string" ||
-  !/^[A-Za-z0-9_-]{1,200}$/.test(taskId)
+  typeof imageData !== "string" ||
+  !imageData.startsWith("data:image/")
 ) {
-      return json({ error: "Необходимо загрузить фотографию" }, 400);
-      }
+  return json({ error: "Необходимо загрузить фотографию" }, 400);
+}
 
       if (imageData.length > MAX_IMAGE_DATA_LENGTH) {
         return json({ error: "Фотография слишком большая" }, 400);
