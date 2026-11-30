@@ -750,10 +750,23 @@ footer {
 <section class="card">
 <label class="label">4. Настройки</label>
 <div class="row">
-<div><label class="label" for="quality">Качество</label><select id="quality"><option value="540p" selected>540p · экономно</option><option value="720p">720p · чётче</option></select></div>
-<div><label class="label" for="duration">Длительность</label><select id="duration"><option value="5" selected>5 секунд</option><option value="8">8 секунд</option><option value="10">10 секунд</option></select></div>
+<div>
+<label class="label" for="quality">Качество</label>
+<select id="quality">
+<option value="480p" selected>480p · экономно</option>
+</select>
 </div>
-<p class="note" id="priceEstimate">Ориентировочная стоимость будет показана перед запуском. Оплата списывается сервисом fal.ai за готовое видео.</p>
+<div>
+<label class="label" for="duration">Длительность</label>
+<select id="duration">
+<option value="5" selected>5 секунд</option>
+<option value="8">8 секунд</option>
+<option value="10">10 секунд</option>
+<option value="12">12 секунд</option>
+</select>
+</div>
+</div>
+<p class="note" id="priceEstimate">Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.</p>
 </section>
 
 <section class="card">
@@ -1026,39 +1039,11 @@ updateGenerateButton();
   estimatePrice();
 });
   function estimatePrice() {
-  const seconds = Number(durationBox.value);
-  const quality = qualityBox.value;
-
-  const mode = customIdeaPanel.hidden
-    ? animatePhotoPanel.hidden ? 'standard' : 'animate'
-    : 'custom';
-
-  const prices = {
-    standard: {
-  "5-540p": 189, "5-720p": 209,
-  "8-540p": 209, "8-720p": 239,
-  "10-540p": 239, "10-720p": 259
-},
-    custom: {
-      "5-540p": 189, "5-720p": 209,
-      "8-540p": 209, "8-720p": 239,
-      "10-540p": 239, "10-720p": 259
-    },
-    animate: {
-  "5-540p": 49, "5-720p": 69,
-  "8-540p": 79, "8-720p": 89,
-  "10-540p": 89, "10-720p": 109
-    }
-  };
-
-  const price = prices[mode][`${seconds}-${quality}`];
-
   document.getElementById('priceEstimate').textContent =
-    `Стоимость видео: ${price} ₽`;
-
-  return { price };
-}
-durationBox.addEventListener('change', estimatePrice);
+  'Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.';
+return { price: null };
+  }
+  durationBox.addEventListener('change', estimatePrice);
 qualityBox.addEventListener('change', estimatePrice);
 qualityBox.addEventListener('input', estimatePrice);
 estimatePrice();
