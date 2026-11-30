@@ -2,7 +2,6 @@ const MODEL_ID = "fal-ai/vidu/q4/image-to-video";
 const MAX_IMAGE_DATA_LENGTH = 5000000;
 const ALLOWED_DURATIONS = new Set([5, 8, 10, 12]);
 const ALLOWED_RESOLUTIONS = new Set(["480p", "720p"]);
-
 const PRICES = {
   standard: {
     "5-480p": 39,
@@ -35,7 +34,6 @@ const PRICES = {
     "12-720p": 59
   }
 };
-
 function json(data, status = 200) {
   return Response.json(data, {
     status,
