@@ -1459,12 +1459,9 @@ if (!consent) return;
   resultBox.style.display = 'none';
 
   showStatus('Подготавливаю фотографию…');
-
-  try {
+try {
     const imageData = await compressPhoto(selectedFile);
-
-    showStatus('Отправляю задание в fal.ai…');
-
+showStatus('Отправляю задание на обработку…');
     const submitted = await postFunction('start-generation', {
       accessCode,
       imageData,
