@@ -590,3 +590,43 @@ if (
     }, 500);
   }
 }
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (path === "/api/health") {
+      if (!env.DB) {
+        return json({ ok: false, error: "База данных не подключена" }, 503);
+      }
+
+      try {
+        await env.DB.prepare("SELECT 1").first();
+        return json({ ok: true });
+      } catch {
+        return json({ ok: false, error: "Ошибка базы данных" }, 503);
+      }
+    }
+
+    if (path === "/api/support") {
+      return sendSupportMessage(request, env);
+    }
+
+    if (path === "/api/order") {
+      return getOrder(request, env);
+    }
+
+    if (path === "/api/create-order") {
+      return createOrder(request, env);
+    }
+
+    if (
+      path === "/api/start-generation" ||
+      path === "/api/generation-status"
+    ) {
+      return handleRequest(request, env, path);
+    }
+
+    return env.ASSETS.fetch(request);
+  }
+};
