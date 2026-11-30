@@ -1418,14 +1418,13 @@ async function waitForVideo(requestId, accessCode) {
       requestId,
       accessCode
     });
-
-    if (data.status === 'IN_QUEUE') {
-      showStatus(
-       `Задание в очереди на обработку. Место: ${data.queuePosition ?? '—'}.`
-      continue;
-    }
-
-    if (data.status === 'IN_PROGRESS') {
+if (data.status === 'IN_QUEUE') {
+  showStatus(
+    `Задание в очереди на обработку. Место: ${data.queuePosition ?? '—'}.`
+  );
+  continue;
+}
+if (data.status === 'IN_PROGRESS') {
       showStatus('Видео создаётся. Это может занять несколько минут…');
       continue;
     }
