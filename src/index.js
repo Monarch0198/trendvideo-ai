@@ -28,7 +28,7 @@ function json(data, status = 200) {
 }
 
 function errorMessage(data) {
-  return data?.detail || data?.message || data?.error || "Ошибка fal.ai";
+  return data?.detail || data?.message || data?.error || "Ошибка сервиса генерации";
 }
 async function createOrder(request, env) {
   const origin = request.headers.get("Origin");
