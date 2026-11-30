@@ -991,28 +991,69 @@ const customIdeaPanel = document.getElementById('customIdeaPanel');
 const animatePhotoPanel = document.getElementById('animatePhotoPanel');
 const standardPhotoCard = document.getElementById('standardPhotoCard');
 const trendsCard = document.querySelector('#trends').closest('.card');
+
 customIdeaBtn.addEventListener('click', () => {
   const opening = customIdeaPanel.hidden;
-customIdeaPanel.hidden = !opening;
+
+  customIdeaPanel.hidden = !opening;
   animatePhotoPanel.hidden = true;
-customIdeaBtn.classList.toggle('active', opening);
+
+  customIdeaBtn.classList.toggle('active', opening);
   animatePhotoBtn.classList.remove('active');
-standardPhotoCard.style.display = 'none';
+
+  standardPhotoCard.style.display = opening ? 'none' : 'block';
   trendsCard.style.display = 'block';
-document.querySelectorAll('.trend').forEach((item) => {
+
+  document.querySelectorAll('.trend').forEach((item) => {
     item.classList.remove('active');
   });
-if (opening) {
+
+  if (opening) {
     promptBox.value = '';
     selectedTrendPrompt = '';
   }
-updateSecondCharacterVisibility();
+
+  activeMode = opening ? 'custom' : 'standard';
+
+  updateSecondCharacterVisibility();
   updateRomanceVisibility();
   updateRoyalVisibility();
-activeMode = opening ? 'custom' : 'standard';
-updateGenerateButton();
+
+  updateGenerateButton();
   estimatePrice();
 });
+
+animatePhotoBtn.addEventListener('click', () => {
+  const opening = animatePhotoPanel.hidden;
+
+  animatePhotoPanel.hidden = !opening;
+  customIdeaPanel.hidden = true;
+
+  animatePhotoBtn.classList.toggle('active', opening);
+  customIdeaBtn.classList.remove('active');
+
+  standardPhotoCard.style.display = opening ? 'none' : 'block';
+  trendsCard.style.display = 'block';
+
+  document.querySelectorAll('.trend').forEach((item) => {
+    item.classList.remove('active');
+  });
+
+  if (opening) {
+    promptBox.value = '';
+    selectedTrendPrompt = '';
+  }
+
+  activeMode = opening ? 'animate' : 'standard';
+
+  updateSecondCharacterVisibility();
+  updateRomanceVisibility();
+  updateRoyalVisibility();
+
+  updateGenerateButton();
+  estimatePrice();
+});
+
   animatePhotoBtn.addEventListener('click', () => {
   const opening = animatePhotoPanel.hidden;
 
