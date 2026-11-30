@@ -331,7 +331,18 @@ async function sendSupportMessage(request, env) {
     }, 502);
   }
 }
-async function moderateContent(env, prompt, imageData) {
+async function moderateContent(env, prompt, imageDataList) {
+  const input = [
+    { type: "text", text: prompt }
+  ];
+
+  for (const imageData of imageDataList) {
+    input.push({
+      type: "image_url",
+      image_url: { url: imageData }
+    });
+  }
+
   const response = await fetch(
     "https://api.openai.com/v1/moderations",
     {
@@ -342,13 +353,7 @@ async function moderateContent(env, prompt, imageData) {
       },
       body: JSON.stringify({
         model: "omni-moderation-latest",
-        input: [
-          { type: "text", text: prompt },
-          {
-            type: "image_url",
-            image_url: { url: imageData }
-          }
-        ]
+        input
       })
     }
   );
@@ -365,7 +370,6 @@ async function moderateContent(env, prompt, imageData) {
 
   return data.results[0].flagged === true;
 }
-
 async function handleRequest(request, env, path) {
   if (request.method !== "POST") {
     return json({ error: "Метод не поддерживается" }, 405);
