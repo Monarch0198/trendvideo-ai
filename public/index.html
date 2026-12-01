@@ -1141,14 +1141,14 @@ document.querySelectorAll('.trend').forEach((btn) => {
       item.classList.remove('active');
     });
 btn.classList.add('active');
-standardPhotoCard.style.display = 'block';
-promptCard.style.display = 'block';
 
 standardPhotoCard.style.display = 'block';
 promptCard.style.display = 'block';
+
 standardPhotoCard.style.gridColumn = '1 / -1';
 promptCard.style.gridColumn = '1 / -1';
-btn.insertAdjacentElement('afterend', standardPhotoCard);
+
+trendsCard.insertAdjacentElement('afterend', standardPhotoCard);
 standardPhotoCard.insertAdjacentElement('afterend', promptCard);
     // Закрываем дополнительные режимы
     customIdeaPanel.hidden = true;
