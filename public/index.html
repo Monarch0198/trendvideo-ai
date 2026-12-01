@@ -1151,18 +1151,16 @@ promptCard.style.display = 'block';
 
     customIdeaBtn.classList.remove('active');
     animatePhotoBtn.classList.remove('active');
+// Переключаемся на выбранный эффект
+activeMode = 'standard';
 
-    // Переключаемся на выбранный эффект
-    activeMode = 'standard';
+selectedTrendPrompt = btn.dataset.prompt || '';
 
-    selectedTrendPrompt = btn.dataset.prompt || '';
-    promptBox.value = btn.dataset.description || '';
-
-    updateGenerateButton();
-    estimatePrice();
-    updateSecondCharacterVisibility();
-    updateRomanceVisibility();
-    updateRoyalVisibility();
+updateGenerateButton();
+estimatePrice();
+updateSecondCharacterVisibility();
+updateRomanceVisibility();
+updateRoyalVisibility();
   });
 });
 const secondCharacterCard = document.getElementById('secondCharacterCard');
