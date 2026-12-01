@@ -1561,12 +1561,10 @@ generate.addEventListener('click', async () => {
   }
 
   const { price } = estimatePrice();
-
-  const modelName = mode === 'custom'
+  const modelName = mode === 'custom' || imageFiles.length > 1
     ? 'Seedance 2.0 Fast'
     : 'Seedance 1.0 Pro Fast';
-
-  const consent = window.confirm(
+    const consent = window.confirm(
     `ВНИМАНИЕ: это платная генерация через TrendVideo AI.\n\n` +
     `Модель: ${modelName}\n` +
     `Длительность: ${seconds} сек.\n` +
@@ -1600,14 +1598,16 @@ generate.addEventListener('click', async () => {
       duration: seconds,
       resolution: quality
     };
-
     if (mode === 'custom') {
       requestBody.imageDataList = imageDataList;
     } else {
       requestBody.imageData = imageDataList[0];
-    }
 
-    const submitted = await postFunction(
+      if (imageDataList.length > 1) {
+        requestBody.secondImageData = imageDataList[1];
+      }
+    }
+        const submitted = await postFunction(
       'start-generation',
       requestBody
     );
