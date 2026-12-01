@@ -396,20 +396,64 @@ async function handleRequest(request, env, path) {
     };
 
     if (path === "/api/start-generation") {
-      const { imageData, prompt, duration, resolution } = body;
-if (
-  typeof imageData !== "string" ||
-  !imageData.startsWith("data:image/")
-) {
-  return json({ error: "Необходимо загрузить фотографию" }, 400);
-}
+      const { prompt, duration, resolution } = body;
+      const mode = body.mode || "standard";
 
-      if (imageData.length > MAX_IMAGE_DATA_LENGTH) {
-        return json({ error: "Фотография слишком большая" }, 400);
+      let imageDataList;
+
+      if (mode === "custom") {
+        if (
+          !Array.isArray(body.imageDataList) ||
+          body.imageDataList.length < 1 ||
+          body.imageDataList.length > 2
+        ) {
+          return json({
+            error: "Для своей идеи загрузите одну или две фотографии"
+          }, 400);
+        }
+
+        imageDataList = body.imageDataList;
+      } else if (mode === "standard" || mode === "animate") {
+        if (
+          typeof body.imageData !== "string"
+        ) {
+          return json({
+            error: "Необходимо загрузить фотографию"
+          }, 400);
+        }
+
+        imageDataList = [body.imageData];
+      } else {
+        return json({ error: "Неизвестный режим видео" }, 400);
+      }
+
+      if (
+        imageDataList.some(imageData =>
+          typeof imageData !== "string" ||
+          imageData.length > MAX_IMAGE_DATA_LENGTH
+        )
+      ) {
+        return json({
+          error: "Одна из фотографий слишком большая"
+        }, 400);
+      }
+
+      if (
+        imageDataList.some(imageData =>
+          !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageData)
+        )
+      ) {
+        return json({
+          error: "Неподдерживаемый формат фотографии"
+        }, 400);
       }
 
       if (typeof prompt !== "string" || !prompt.trim()) {
         return json({ error: "Не указан текст задания" }, 400);
+      }
+
+      if (prompt.trim().length > 5000) {
+        return json({ error: "Описание слишком длинное" }, 400);
       }
 
       if (!ALLOWED_DURATIONS.has(Number(duration))) {
@@ -421,63 +465,101 @@ if (
       }
 
       if (!env.OPENAI_API_KEY) {
-        return json({ error: "Не настроена проверка безопасности" }, 500);
-      }
-      const flagged = await moderateContent(env, prompt, [imageData]);
-      if (flagged) {
-        return json({ error: "Фото или описание не прошли проверку безопасности" }, 400);
-      }
-
-      const match = imageData.match(
-        /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
-      );
-
-      if (!match) {
-        return json({ error: "Неподдерживаемый формат фотографии" }, 400);
-      }
-
-      const mimeType = match[1];
-      const base64 = match[2];
-
-      let bytes;
-      try {
-        const binary = atob(base64);
-        bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-      } catch {
-        return json({ error: "Не удалось прочитать фотографию" }, 400);
-      }
-
-      const extension = mimeType === "image/png"
-        ? "png"
-        : mimeType === "image/webp"
-          ? "webp"
-          : "jpg";
-
-      const form = new FormData();
-      form.append(
-        "file",
-        new Blob([bytes], { type: mimeType }),
-        `photo.${extension}`
-      );
-
-      const uploadResponse = await fetch(
-        "https://mixmedia.tech/api/v1/files/upload",
-        {
-          method: "POST",
-          headers,
-          body: form
-        }
-      );
-
-      const uploadData = await uploadResponse.json();
-
-      if (!uploadResponse.ok || !uploadData.data?.url) {
         return json({
-          error: uploadData.msg || "Не удалось загрузить фотографию в MixMedia"
-        }, uploadResponse.status || 502);
+          error: "Не настроена проверка безопасности"
+        }, 500);
+      }
+
+      const flagged = await moderateContent(
+        env,
+        prompt.trim(),
+        imageDataList
+      );
+
+      if (flagged) {
+        return json({
+          error: "Фото или описание не прошли проверку безопасности"
+        }, 400);
+      }
+
+      const uploadedUrls = [];
+
+      for (const imageData of imageDataList) {
+        const match = imageData.match(
+          /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
+        );
+
+        const mimeType = match[1];
+        const base64 = match[2];
+
+        let bytes;
+
+        try {
+          const binary = atob(base64);
+          bytes = new Uint8Array(binary.length);
+
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+        } catch {
+          return json({
+            error: "Не удалось прочитать фотографию"
+          }, 400);
+        }
+
+        const extension = mimeType === "image/png"
+          ? "png"
+          : mimeType === "image/webp"
+            ? "webp"
+            : "jpg";
+
+        const form = new FormData();
+
+        form.append(
+          "file",
+          new Blob([bytes], { type: mimeType }),
+          `photo.${extension}`
+        );
+
+        const uploadResponse = await fetch(
+          "https://mixmedia.tech/api/v1/files/upload",
+          {
+            method: "POST",
+            headers,
+            body: form
+          }
+        );
+
+        const uploadData = await uploadResponse.json();
+
+        if (!uploadResponse.ok || !uploadData.data?.url) {
+          return json({
+            error: uploadData.msg ||
+              "Не удалось загрузить фотографию в MixMedia"
+          }, uploadResponse.status || 502);
+        }
+
+        uploadedUrls.push(uploadData.data.url);
+      }
+
+      const isCustom = mode === "custom";
+
+      const model = isCustom
+        ? "seedance-2.0-fast"
+        : "seedance-1.0-pro-fast";
+
+      const input = {
+        prompt: prompt.trim(),
+        resolution,
+        duration: String(duration),
+        aspect_ratio: "9:16"
+      };
+
+      if (isCustom) {
+        input.image_urls = uploadedUrls;
+      } else {
+        input.first_frame_url = uploadedUrls[0];
+        input.camera_fixed = false;
       }
 
       const taskResponse = await fetch(
@@ -489,15 +571,8 @@ if (
             "Content-Type": "application/json"
           },
           body: JSON.stringify({
-            model: "seedance-1.0-pro-fast",
-            input: {
-              prompt: prompt.trim(),
-              first_frame_url: uploadData.data.url,
-              resolution,
-              duration: String(duration),
-              aspect_ratio: "9:16",
-              camera_fixed: false
-            }
+            model,
+            input
           })
         }
       );
@@ -507,7 +582,8 @@ if (
 
       if (!taskResponse.ok || !taskId) {
         return json({
-          error: taskData.msg || "MixMedia не смог создать задачу"
+          error: taskData.msg ||
+            "MixMedia не смог создать задачу"
         }, taskResponse.status || 502);
       }
 
@@ -517,7 +593,7 @@ if (
       });
     }
 
-    if (path === "/api/generation-status") {
+if (path === "/api/generation-status") {
       const taskId = body.requestId;
 
       if (
