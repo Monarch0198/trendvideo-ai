@@ -556,9 +556,10 @@ async function handleRequest(request, env, path) {
         uploadedUrls.push(uploadData.data.url);
       }
 
-      const isCustom = mode === "custom";
+      const useMultiReferenceModel =
+        mode === "custom" || imageDataList.length > 1;
 
-      const model = isCustom
+      const model = useMultiReferenceModel
         ? "seedance-2.0-fast"
         : "seedance-1.0-pro-fast";
 
@@ -569,12 +570,12 @@ async function handleRequest(request, env, path) {
         aspect_ratio: "9:16"
       };
 
-      if (isCustom) {
+        if (useMultiReferenceModel) {
         input.image_urls = uploadedUrls;
       } else {
         input.first_frame_url = uploadedUrls[0];
         input.camera_fixed = false;
-      }
+            }
 
       const taskResponse = await fetch(
         "https://mixmedia.tech/api/v1/jobs/createTask",
