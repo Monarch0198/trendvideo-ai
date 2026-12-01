@@ -1517,7 +1517,6 @@ generate.addEventListener('click', async () => {
       animationType ? `Animation type: ${animationType}` : '',
       description
     ].filter(Boolean).join('\n\n');
-
   } else {
     if (!selectedFile) {
       alert('Загрузи фотографию.');
@@ -1526,14 +1525,30 @@ generate.addEventListener('click', async () => {
 
     imageFiles = [selectedFile];
 
+    const activeTrend = document.querySelector('.trend.active');
+    const trendTitle = activeTrend?.querySelector('b')?.textContent || '';
+
+    let secondFile = null;
+
+    if (trendTitle.includes('Сюрприз из сена')) {
+      secondFile = secondPhoto.files[0];
+    } else if (trendTitle.includes('Романтика')) {
+      secondFile = romancePhoto.files[0];
+    } else if (trendTitle.includes('Король или королева')) {
+      secondFile = royalPhoto.files[0];
+    }
+
+    if (secondFile) {
+      imageFiles.push(secondFile);
+    }
+
     const userDescription = promptBox.value.trim();
 
     prompt = selectedTrendPrompt
       ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
       : userDescription;
   }
-
-  if (!prompt) {
+    if (!prompt) {
     alert('Добавь описание видео.');
     promptBox.focus();
     return;
