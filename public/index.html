@@ -986,7 +986,7 @@ const customIdeaPanel = document.getElementById('customIdeaPanel');
 const animatePhotoPanel = document.getElementById('animatePhotoPanel');
 const standardPhotoCard = document.getElementById('standardPhotoCard');
 const trendsCard = document.querySelector('#trends').closest('.card');
-
+const promptCard = document.getElementById('promptCard');
 customIdeaBtn.addEventListener('click', () => {
   const opening = customIdeaPanel.hidden;
 
@@ -1124,7 +1124,6 @@ photoUploadLabel.style.display = 'none';
 });
 
 let selectedTrendPrompt = '';
-const promptCard = document.getElementById('promptCard');
 const insertExample = document.getElementById('insertExample');
 
 insertExample.addEventListener('click', () => {
