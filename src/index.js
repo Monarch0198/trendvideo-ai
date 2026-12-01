@@ -395,7 +395,7 @@ async function handleRequest(request, env, path) {
       Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
     };
 
-    if (path === "/api/start-generation") {
+    if (path === "/api/generation-status") {
       const { prompt, duration, resolution } = body;
       const mode = body.mode || "standard";
 
