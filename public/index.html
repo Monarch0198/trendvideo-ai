@@ -1459,18 +1459,74 @@ if (data.status === 'IN_PROGRESS') {
     'Генерация длится дольше обычного. Попробуй проверить позже.'
   );
 }
-
 generate.addEventListener('click', async () => {
   alert('Сайт пока в тестовом режиме. Оплата ещё не подключена, поэтому создание видео временно недоступно.');
   return;
 
-  if (!selectedFile || busy) return;
-const userDescription = promptBox.value.trim();
+  if (busy) return;
 
-const prompt = selectedTrendPrompt
-  ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
-  : userDescription;
+  const mode = activeMode;
   const accessCode = accessCodeBox.value.trim();
+  const seconds = Number(durationBox.value);
+  const quality = qualityBox.value;
+
+  let imageFiles = [];
+  let prompt = '';
+
+  if (mode === 'custom') {
+    const firstPhoto = document.getElementById('customPhoto1').files[0];
+    const secondPhoto = document.getElementById('customPhoto2').files[0];
+    const customDescription = document.getElementById('customDescription').value.trim();
+    const additionalDescription = promptBox.value.trim();
+
+    if (!firstPhoto) {
+      alert('Загрузи первую фотографию.');
+      return;
+    }
+
+    imageFiles = [firstPhoto];
+
+    if (secondPhoto) {
+      imageFiles.push(secondPhoto);
+    }
+
+    prompt = [customDescription, additionalDescription]
+      .filter(Boolean)
+      .join('\n\n');
+
+  } else if (mode === 'animate') {
+    const animateFile = document.getElementById('animatePhoto').files[0];
+
+    if (!animateFile) {
+      alert('Загрузи фотографию для оживления.');
+      return;
+    }
+
+    imageFiles = [animateFile];
+
+    const animationType = document.getElementById('animationType')?.value || '';
+    const description = promptBox.value.trim();
+
+    prompt = [
+      'Animate the uploaded photo naturally.',
+      animationType ? `Animation type: ${animationType}` : '',
+      description
+    ].filter(Boolean).join('\n\n');
+
+  } else {
+    if (!selectedFile) {
+      alert('Загрузи фотографию.');
+      return;
+    }
+
+    imageFiles = [selectedFile];
+
+    const userDescription = promptBox.value.trim();
+
+    prompt = selectedTrendPrompt
+      ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
+      : userDescription;
+  }
 
   if (!prompt) {
     alert('Добавь описание видео.');
@@ -1485,34 +1541,56 @@ const prompt = selectedTrendPrompt
   }
 
   const { price } = estimatePrice();
-const seconds = Number(durationBox.value);
-const quality = qualityBox.value;
 
-const consent = window.confirm(
-  `ВНИМАНИЕ: это платная генерация через TrendVideo AI.\n\n` +
-  `Модель: Seedance 1.0 Pro Fast\n` +
-  `Длительность: ${seconds} сек.\n` +
-  `Качество: ${quality}\n` +
-  `Примерная стоимость: ${price} ₽\n\n` +
-  `Продолжить и отправить фото на обработку?`
-);
-if (!consent) return;
+  const modelName = mode === 'custom'
+    ? 'Seedance 2.0 Fast'
+    : 'Seedance 1.0 Pro Fast';
+
+  const consent = window.confirm(
+    `ВНИМАНИЕ: это платная генерация через TrendVideo AI.\n\n` +
+    `Модель: ${modelName}\n` +
+    `Длительность: ${seconds} сек.\n` +
+    `Качество: ${quality}\n` +
+    `Фотографий: ${imageFiles.length}\n` +
+    `Примерная стоимость: ${price} ₽\n\n` +
+    `Продолжить и отправить фото на обработку?`
+  );
+
+  if (!consent) return;
 
   busy = true;
   updateGenerateButton();
   resultBox.style.display = 'none';
 
-  showStatus('Подготавливаю фотографию…');
-try {
-    const imageData = await compressPhoto(selectedFile);
-showStatus('Отправляю задание на обработку…');
-    const submitted = await postFunction('start-generation', {
+  try {
+    showStatus('Подготавливаю фотографии…');
+
+    const imageDataList = [];
+
+    for (const file of imageFiles) {
+      imageDataList.push(await compressPhoto(file));
+    }
+
+    showStatus('Отправляю задание на обработку…');
+
+    const requestBody = {
       accessCode,
-      imageData,
+      mode,
       prompt,
       duration: seconds,
       resolution: quality
-    });
+    };
+
+    if (mode === 'custom') {
+      requestBody.imageDataList = imageDataList;
+    } else {
+      requestBody.imageData = imageDataList[0];
+    }
+
+    const submitted = await postFunction(
+      'start-generation',
+      requestBody
+    );
 
     if (!submitted.requestId) {
       throw new Error('Сервер не вернул номер задания.');
@@ -1544,7 +1622,8 @@ showStatus('Отправляю задание на обработку…');
     updateGenerateButton();
   }
 });
-  const supportForm = document.getElementById('supportForm');
+
+      const supportForm = document.getElementById('supportForm');
 const supportSubmit = document.getElementById('supportSubmit');
 const supportStatus = document.getElementById('supportStatus');
 
