@@ -1124,7 +1124,17 @@ photoUploadLabel.style.display = 'none';
 });
 
 let selectedTrendPrompt = '';
+const promptCard = document.getElementById('promptCard');
+const insertExample = document.getElementById('insertExample');
 
+insertExample.addEventListener('click', () => {
+  const activeTrend = document.querySelector('.trend.active');
+
+  if (activeTrend) {
+    promptBox.value = activeTrend.dataset.description || '';
+    updateGenerateButton();
+  }
+});
 document.querySelectorAll('.trend').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.trend').forEach((item) => {
