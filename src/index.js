@@ -398,10 +398,8 @@ async function handleRequest(request, env, path) {
     if (path === "/api/start-generation") {
       const { prompt, duration, resolution } = body;
       const mode = body.mode || "standard";
-
-      let imageDataList;
-
-      if (mode === "custom") {
+     let imageDataList;
+     if (mode === "custom") {
         if (
           !Array.isArray(body.imageDataList) ||
           body.imageDataList.length < 1 ||
@@ -413,16 +411,31 @@ async function handleRequest(request, env, path) {
         }
 
         imageDataList = body.imageDataList;
-      } else if (mode === "standard" || mode === "animate") {
-        if (
-          typeof body.imageData !== "string"
-        ) {
+
+      } else if (
+        mode === "standard" ||
+        mode === "animate" ||
+        mode === "romance" ||
+        mode === "royal"
+      ) {
+        if (typeof body.imageData !== "string") {
           return json({
-            error: "Необходимо загрузить фотографию"
+            error: "Необходимо загрузить первую фотографию"
           }, 400);
         }
 
         imageDataList = [body.imageData];
+
+        if (body.secondImageData) {
+          imageDataList.push(body.secondImageData);
+        }
+
+        if (imageDataList.length > 2) {
+          return json({
+            error: "Можно загрузить не более двух фотографий"
+          }, 400);
+        }
+
       } else {
         return json({ error: "Неизвестный режим видео" }, 400);
       }
@@ -433,6 +446,7 @@ async function handleRequest(request, env, path) {
           imageData.length > MAX_IMAGE_DATA_LENGTH
         )
       ) {
+
         return json({
           error: "Одна из фотографий слишком большая"
         }, 400);
