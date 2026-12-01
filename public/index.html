@@ -669,8 +669,22 @@ footer {
     <p class="note">Функция пока находится в разработке.</p>
   </div>
 </section>
+<section class="card" id="promptCard">
+  <label class="label" for="prompt">2. Опиши своё видео</label>
+  <textarea id="prompt" placeholder="Напиши, что должно происходить в видео..."></textarea>
+
+  <button type="button" id="insertExample"
+    style="width:100%;margin-top:10px;padding:12px;border-radius:14px;background:#48243e;color:white;border:1px solid #fa55d4">
+    ✨ Вставить пример описания
+  </button>
+
+  <p class="note">Опиши, кто действует, что делает и как двигается камера. Готовый пример можно изменить под себя.</p>
+</section>
 <section class="card">
-  <label class="label">2. Выбери идею</label>
+<p class="note" id="priceEstimate">Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.</p>
+</section>
+  <section class="card">
+  <label class="label">3. Выбери идею</label>
 
 <div class="grid" id="trends">
 <button class="trend" data-description="Румпель неожиданно выглядывает из-за стога сена, вылезает и начинает смешно танцевать." data-prompt="The viral Rumpelstiltskin character suddenly peeks out from behind a large haystack, looks at the camera with a mischievous expression, then climbs out and performs his iconic funny tiptoe dance. Keep the character recognizable, with curly light hair, a dark sparkling suit and bow tie. Photorealistic live-action, natural movements.">
@@ -728,21 +742,9 @@ footer {
 </button>
 
 </div>
-  
-</section>
-<section class="card" id="promptCard">
-  <label class="label" for="prompt">3. Опиши своё видео</label>
-  <textarea id="prompt" placeholder="Напиши, что должно происходить в видео..."></textarea>
-
-  <button type="button" id="insertExample"
-    style="width:100%;margin-top:10px;padding:12px;border-radius:14px;background:#48243e;color:white;border:1px solid #fa55d4">
-    ✨ Вставить пример описания
-  </button>
-
-  <p class="note">Опиши, кто действует, что делает и как двигается камера. Готовый пример можно изменить под себя.</p>
-</section>
+    </section>
 <section class="card">
-<label class="label">4. Настройки</label>
+    <label class="label">4. Настройки</label>
 <div class="row">
 <div>
 <label class="label" for="quality">Качество</label>
@@ -761,10 +763,8 @@ footer {
 </select>
 </div>
 </div>
-<p class="note" id="priceEstimate">Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.</p>
-</section>
 
-<section class="card">
+  <section class="card">
 <label class="label" for="accessCode">Защитный код доступа</label>
 <input id="accessCode" type="password" autocomplete="off" placeholder="Введите код доступа">
 <p class="note">Код нужен, чтобы посторонние не могли запускать платную генерацию на твоём аккаунте.</p>
