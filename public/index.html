@@ -1141,6 +1141,8 @@ document.querySelectorAll('.trend').forEach((btn) => {
       item.classList.remove('active');
     });
 btn.classList.add('active');
+promptCard.style.display = 'block';
+btn.insertAdjacentElement('afterend', promptCard);
 standardPhotoCard.style.display = 'block';
 trendsCard.style.display = 'block';
     // Закрываем дополнительные режимы
