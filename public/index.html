@@ -1549,33 +1549,53 @@ generate.addEventListener('click', async () => {
       animationType ? `Animation type: ${animationType}` : '',
       description
     ].filter(Boolean).join('\n\n');
-  } else {
-    if (!selectedFile) {
-      alert('Загрузи фотографию.');
-      return;
-    }
-
-    imageFiles = [selectedFile];
-
+} else {
     const activeTrend = document.querySelector('.trend.active');
     const trendTitle = activeTrend?.querySelector('b')?.textContent || '';
 
-    let secondFile = null;
-
-    if (trendTitle.includes('Сюрприз из сена')) {
-      secondFile = secondPhoto.files[0];
-    } else if (trendTitle.includes('Романтика')) {
-      secondFile = romancePhoto.files[0];
-    } else if (trendTitle.includes('Король или королева')) {
-      secondFile = royalPhoto.files[0];
-    }
-
-    if (secondFile) {
-      imageFiles.push(secondFile);
-    }
-
     const userDescription = promptBox.value.trim();
 
+    if (trendTitle.includes('Сюрприз из сена')) {
+      async function loadDefaultPhoto(path, filename) {
+        const response = await fetch(path);
+
+        if (!response.ok) {
+          throw new Error('Не удалось загрузить стандартную фотографию: ' + filename);
+        }
+
+        const blob = await response.blob();
+
+        return new File(
+          [blob],
+          filename,
+          { type: blob.type || 'image/png' }
+        );
+      }
+
+      const rumpelFile = rumpelPhoto.files?.[0] ||
+        await loadDefaultPhoto('rumpel-reference(1).png', 'rumpel.png');
+
+      const girlFile = secondPhoto.files?.[0] ||
+        await loadDefaultPhoto('girl-reference(1).png', 'girl.png');
+
+      imageFiles = [rumpelFile, girlFile];
+
+    } else {
+      if (!selectedFile) {
+        alert('Загрузи фотографию.');
+        return;
+      }
+      imageFiles = [selectedFile];
+      let secondFile = null;
+      if (trendTitle.includes('Романтика')) {
+        secondFile = romancePhoto.files[0];
+      } else if (trendTitle.includes('Король или королева')) {
+        secondFile = royalPhoto.files[0];
+      }
+      if (secondFile) {
+        imageFiles.push(secondFile);
+      }
+    }
     prompt = selectedTrendPrompt
       ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
       : userDescription;
