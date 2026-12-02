@@ -1223,7 +1223,8 @@ const secondPhotoUploadLabel = document.getElementById('secondPhotoUploadLabel')
 const secondPhoto = document.getElementById('secondPhoto');
 const secondPreview = document.getElementById('secondPreview');
 const removeSecondPhoto = document.getElementById('removeSecondPhoto');
-removeSecondPhoto.addEventListener('click', () => {
+const girlDisplay = document.getElementById('girlDisplay');
+  removeSecondPhoto.addEventListener('click', () => {
   secondPhoto.value = '';
 
   if (girlDisplay.dataset.url) {
