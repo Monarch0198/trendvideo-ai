@@ -1291,6 +1291,45 @@ function updateRomanceVisibility() {
     activeTrend.querySelector('b').textContent.includes('Романтика');
   romanceCard.style.display = isRomance ? 'block' : 'none';
 }
+const romancePhotoLabel = document.getElementById('romancePhotoLabel');
+const romancePreview = document.getElementById('romancePreview');
+const removeRomancePhoto = document.getElementById('removeRomancePhoto');
+
+romancePhoto.addEventListener('change', () => {
+  const file = romancePhoto.files && romancePhoto.files[0];
+  if (!file) return;
+
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    alert('Выбери фото в формате JPG, PNG или WEBP.');
+    romancePhoto.value = '';
+    return;
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    alert('Фото слишком большое. Выбери фото до 12 МБ.');
+    romancePhoto.value = '';
+    return;
+  }
+  if (romancePreview.dataset.url) {
+    URL.revokeObjectURL(romancePreview.dataset.url);
+  }
+  const url = URL.createObjectURL(file);
+  romancePreview.dataset.url = url;
+  romancePreview.src = url;
+  romancePreview.style.display = 'block';
+  romancePhotoLabel.style.display = 'none';
+  removeRomancePhoto.style.display = 'block';
+});
+removeRomancePhoto.addEventListener('click', () => {
+  romancePhoto.value = '';
+  romancePreview.src = '';
+  romancePreview.style.display = 'none';
+  removeRomancePhoto.style.display = 'none';
+  romancePhotoLabel.style.display = 'flex';
+  if (romancePreview.dataset.url) {
+    URL.revokeObjectURL(romancePreview.dataset.url);
+    romancePreview.dataset.url = '';
+  }
+});
 const royalPhoto = document.getElementById('royalPhoto');
 const royalPhotoLabel = document.getElementById('royalPhotoLabel');
 const royalPreview = document.getElementById('royalPreview');
