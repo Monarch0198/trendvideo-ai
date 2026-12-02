@@ -1219,18 +1219,20 @@ const secondPhotoUploadLabel = document.getElementById('secondPhotoUploadLabel')
 const secondPhoto = document.getElementById('secondPhoto');
 const secondPreview = document.getElementById('secondPreview');
 const removeSecondPhoto = document.getElementById('removeSecondPhoto');
-
 removeSecondPhoto.addEventListener('click', () => {
   secondPhoto.value = '';
+  if (girlDisplay.dataset.url) {
+    URL.revokeObjectURL(girlDisplay.dataset.url);
+    girlDisplay.dataset.url = '';
+  }
+  girlDisplay.src = 'girl-reference(1).png';
   secondPreview.src = '';
   secondPreview.style.display = 'none';
+  secondPreview.dataset.url = '';
   removeSecondPhoto.style.display = 'none';
-secondCharacterUpload.style.display = 'block';
+  secondCharacterUpload.style.display = 'block';
   secondPhotoUploadLabel.style.display = 'flex';
-  if (secondPreview.dataset.url) {
-    URL.revokeObjectURL(secondPreview.dataset.url);
-    secondPreview.dataset.url = '';
-  }
+  updateGenerateButton();
 });
 function updateSecondCharacterVisibility() {
   const activeTrend = document.querySelector('.trend.active');
