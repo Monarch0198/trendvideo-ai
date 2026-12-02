@@ -919,19 +919,36 @@ function updateGenerateButton() {
   let ready = false;
 
   if (activeMode === 'standard') {
-    ready = Boolean(selectedFile);
+    const activeTrend = document.querySelector('.trend.active');
+    const trendTitle = activeTrend?.querySelector('b')?.textContent || '';
+
+    if (trendTitle.includes('Сюрприз из сена')) {
+      ready = true;
+    } else {
+      ready = Boolean(selectedFile);
+    }
+
   } else if (activeMode === 'custom') {
     const firstPhoto = document.getElementById('customPhoto1');
     const description = document.getElementById('customDescription');
-    ready = Boolean(firstPhoto.files && firstPhoto.files[0] && description.value.trim());
+
+    ready = Boolean(
+      firstPhoto.files &&
+      firstPhoto.files[0] &&
+      description.value.trim()
+    );
+
   } else if (activeMode === 'animate') {
     const animatePhoto = document.getElementById('animatePhoto');
-    ready = Boolean(animatePhoto.files && animatePhoto.files[0]);
+
+    ready = Boolean(
+      animatePhoto.files &&
+      animatePhoto.files[0]
+    );
   }
 
   generate.disabled = !ready || busy;
 }
-function setupLocalPhotoPreview(inputId) {
   const input = document.getElementById(inputId);
   if (!input) return;
 
