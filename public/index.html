@@ -1161,7 +1161,6 @@ photo.addEventListener('change', () => {
 
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(selectedFile);
-
   preview.src = previewUrl;
 preview.style.display = 'block';
 removePhoto.style.display = 'block';
@@ -1172,13 +1171,10 @@ photoUploadLabel.style.display = 'none';
   videoResult.removeAttribute('src');
   downloadVideo.removeAttribute('href');
 });
-
 let selectedTrendPrompt = '';
 const insertExample = document.getElementById('insertExample');
-
 insertExample.addEventListener('click', () => {
   const activeTrend = document.querySelector('.trend.active');
-
   if (activeTrend) {
     promptBox.value = activeTrend.dataset.description || '';
     updateGenerateButton();
@@ -1190,20 +1186,16 @@ document.querySelectorAll('.trend').forEach((btn) => {
       item.classList.remove('active');
     });
 btn.classList.add('active');
-
 standardPhotoCard.style.display = 'block';
 promptCard.style.display = 'block';
 // Закрываем дополнительные режимы
     customIdeaPanel.hidden = true;
     animatePhotoPanel.hidden = true;
-
     customIdeaBtn.classList.remove('active');
     animatePhotoBtn.classList.remove('active');
 // Переключаемся на выбранный эффект
 activeMode = 'standard';
-
 selectedTrendPrompt = btn.dataset.prompt || '';
-
 updateGenerateButton();
 estimatePrice();
 updateSecondCharacterVisibility();
@@ -1214,182 +1206,78 @@ updateRoyalVisibility();
 const secondCharacterCard = document.getElementById('secondCharacterCard');
 const rumpelPhoto = document.getElementById('rumpelPhoto');
 const rumpelDisplay = document.getElementById('rumpelDisplay');
-rumpelPhoto.addEventListener('change', () => {
-const file = rumpelPhoto.files && rumpelPhoto.files[0];
-if (!file) return;
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    alert('Выбери фото в формате JPG, PNG или WEBP.');
-    rumpelPhoto.value = '';
-    return;
-  }
-
-  if (file.size > 12 * 1024 * 1024) {
-    alert('Фото слишком большое. Выбери файл до 12 МБ.');
-    rumpelPhoto.value = '';
-    return;
-  }
-  if (rumpelDisplay.dataset.url) {
-    URL.revokeObjectURL(rumpelDisplay.dataset.url);
-  }
-  const url = URL.createObjectURL(file);
-  rumpelDisplay.dataset.url = url;
-  rumpelDisplay.src = url;
-});
-const changeSecondCharacter = document.getElementById('changeSecondCharacter');
-const secondCharacterUpload = document.getElementById('secondCharacterUpload');
-const secondPhotoUploadLabel = document.getElementById('secondPhotoUploadLabel');
+const removeRumpelPhoto = document.getElementById('removeRumpelPhoto');
+const rumpelUploadLabel = document.querySelector('label[for="rumpelPhoto"]');
 const secondPhoto = document.getElementById('secondPhoto');
-const secondPreview = document.getElementById('secondPreview');
-const removeSecondPhoto = document.getElementById('removeSecondPhoto');
 const girlDisplay = document.getElementById('girlDisplay');
-  removeSecondPhoto.addEventListener('click', () => {
-  secondPhoto.value = '';
-
-  if (girlDisplay.dataset.url) {
-    URL.revokeObjectURL(girlDisplay.dataset.url);
-    girlDisplay.dataset.url = '';
-  }
-
-  if (secondPreview.dataset.url) {
-    URL.revokeObjectURL(secondPreview.dataset.url);
-    secondPreview.dataset.url = '';
-  }
-
-  girlDisplay.src = 'girl-reference(1).png';
-
-  secondPreview.removeAttribute('src');
-  secondPreview.style.display = 'none';
-
-  removeSecondPhoto.style.display = 'none';
-  secondCharacterUpload.style.display = 'block';
-  secondPhotoUploadLabel.style.display = 'flex';
-
-  updateGenerateButton();
-});
+const removeSecondPhoto = document.getElementById('removeSecondPhoto');
+const girlUploadLabel = document.querySelector('label[for="secondPhoto"]');
+function setupCharacterPhoto(input, display, removeButton, uploadLabel, originalImage) {
+  let objectUrl = null;
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      alert('Выбери фото в формате JPG, PNG или WEBP.');
+      input.value = '';
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      alert('Фото слишком большое. Выбери файл до 12 МБ.');
+      input.value = '';
+      return;
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+    objectUrl = URL.createObjectURL(file);
+    display.src = objectUrl;
+    uploadLabel.style.display = 'none';
+    removeButton.style.display = 'block';
+    updateGenerateButton();
+  });
+  removeButton.addEventListener('click', () => {
+    input.value = '';
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+    display.src = originalImage;
+    uploadLabel.style.display = 'flex';
+    removeButton.style.display = 'none';
+    updateGenerateButton();
+  });
+}
+setupCharacterPhoto(
+  rumpelPhoto,
+  rumpelDisplay,
+  removeRumpelPhoto,
+  rumpelUploadLabel,
+  'rumpel-reference(1).png'
+);
+setupCharacterPhoto(
+  secondPhoto,
+  girlDisplay,
+  removeSecondPhoto,
+  girlUploadLabel,
+  'girl-reference(1).png'
+);
 function updateSecondCharacterVisibility() {
   const activeTrend = document.querySelector('.trend.active');
-
   const isHayEffect =
     activeMode === 'standard' &&
     activeTrend &&
     activeTrend.dataset.description &&
     activeTrend.dataset.description.includes('Румпель');
-
   secondCharacterCard.style.display = isHayEffect ? 'block' : 'none';
-
   if (activeMode === 'standard') {
     standardPhotoCard.style.display = isHayEffect ? 'none' : 'block';
-  }
-
-  if (!isHayEffect) {
-    secondCharacterUpload.style.display = 'none';
   }
 }
 document.querySelectorAll('.trend').forEach((btn) => {
   btn.addEventListener('click', updateSecondCharacterVisibility);
 });
-changeSecondCharacter.addEventListener('click', () => {
-  const opening = secondCharacterUpload.style.display === 'none';
-
-  secondCharacterUpload.style.display = opening ? 'block' : 'none';
-
-  if (opening) {
-    secondPhotoUploadLabel.style.display = 'flex';
-  }
-});
-secondPhoto.addEventListener('change', () => {
-  const file = secondPhoto.files && secondPhoto.files[0];
-  if (!file) return;
-
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    alert('Выбери фото в формате JPG, PNG или WEBP.');
-    secondPhoto.value = '';
-    return;
-  }
-
-  if (file.size > 12 * 1024 * 1024) {
-    alert('Фото слишком большое. Выбери файл до 12 МБ.');
-    secondPhoto.value = '';
-    return;
-  }
-
-  if (secondPreview.dataset.url) {
-    URL.revokeObjectURL(secondPreview.dataset.url);
-  }
-  const url = URL.createObjectURL(file);
-if (girlDisplay.dataset.url) {
-  URL.revokeObjectURL(girlDisplay.dataset.url);
-}
-girlDisplay.dataset.url = url;
-girlDisplay.src = url;
-secondPreview.dataset.url = url;
-secondPreview.src = url;
-secondPreview.style.display = 'none';
-secondPhotoUploadLabel.style.display = 'none';
-removeSecondPhoto.style.display = 'block';
-});
 updateSecondCharacterVisibility();
-const romanceCard = document.getElementById('romanceCard');
-const romancePhoto = document.getElementById('romancePhoto');
-const romancePhotoLabel = document.getElementById('romancePhotoLabel');
-const romancePreview = document.getElementById('romancePreview');
-const removeRomancePhoto = document.getElementById('removeRomancePhoto');
-
-function updateRomanceVisibility() {
-  const activeTrend = document.querySelector('.trend.active');
-  const isRomance = activeTrend &&
-    activeTrend.querySelector('b') &&
-    activeTrend.querySelector('b').textContent.includes('Романтика');
-
-  romanceCard.style.display = isRomance ? 'block' : 'none';
-}
-
-document.querySelectorAll('.trend').forEach((btn) => {
-  btn.addEventListener('click', updateRomanceVisibility);
-});
-
-romancePhoto.addEventListener('change', () => {
-  const file = romancePhoto.files && romancePhoto.files[0];
-  if (!file) return;
-
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    alert('Выбери фото в формате JPG, PNG или WEBP.');
-    romancePhoto.value = '';
-    return;
-  }
-
-  if (file.size > 12 * 1024 * 1024) {
-    alert('Фото слишком большое. Выбери файл до 12 МБ.');
-    romancePhoto.value = '';
-    return;
-  }
-
-  if (romancePreview.dataset.url) {
-    URL.revokeObjectURL(romancePreview.dataset.url);
-  }
-
-  const url = URL.createObjectURL(file);
-  romancePreview.dataset.url = url;
-  romancePreview.src = url;
-  romancePreview.style.display = 'block';
-  romancePhotoLabel.style.display = 'none';
-  removeRomancePhoto.style.display = 'block';
-});
-
-removeRomancePhoto.addEventListener('click', () => {
-  romancePhoto.value = '';
-  romancePreview.src = '';
-  romancePreview.style.display = 'none';
-  removeRomancePhoto.style.display = 'none';
-  romancePhotoLabel.style.display = 'flex';
-
-  if (romancePreview.dataset.url) {
-    URL.revokeObjectURL(romancePreview.dataset.url);
-    romancePreview.dataset.url = '';
-  }
-});
-
-updateRomanceVisibility();
 const royalCard = document.getElementById('royalCard');
 const royalPhoto = document.getElementById('royalPhoto');
 const royalPhotoLabel = document.getElementById('royalPhotoLabel');
