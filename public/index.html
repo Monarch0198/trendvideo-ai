@@ -1273,15 +1273,18 @@ secondPhoto.addEventListener('change', () => {
   if (secondPreview.dataset.url) {
     URL.revokeObjectURL(secondPreview.dataset.url);
   }
-
   const url = URL.createObjectURL(file);
-  secondPreview.dataset.url = url;
-  secondPreview.src = url;
-  secondPreview.style.display = 'block';
-  secondPhotoUploadLabel.style.display = 'none';
-  removeSecondPhoto.style.display = 'block';
+if (girlDisplay.dataset.url) {
+  URL.revokeObjectURL(girlDisplay.dataset.url);
+}
+girlDisplay.dataset.url = url;
+girlDisplay.src = url;
+secondPreview.dataset.url = url;
+secondPreview.src = url;
+secondPreview.style.display = 'none';
+secondPhotoUploadLabel.style.display = 'none';
+removeSecondPhoto.style.display = 'block';
 });
-
 updateSecondCharacterVisibility();
 const romanceCard = document.getElementById('romanceCard');
 const romancePhoto = document.getElementById('romancePhoto');
