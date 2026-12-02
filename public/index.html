@@ -1588,15 +1588,20 @@ generate.addEventListener('click', async () => {
           { type: blob.type || 'image/png' }
         );
       }
+try {
+  const rumpelFile = rumpelPhoto.files?.[0] ||
+    await loadDefaultPhoto('rumpel-reference(1).png', 'rumpel.png');
 
-      const rumpelFile = rumpelPhoto.files?.[0] ||
-        await loadDefaultPhoto('rumpel-reference(1).png', 'rumpel.png');
+  const girlFile = secondPhoto.files?.[0] ||
+    await loadDefaultPhoto('girl-reference(1).png', 'girl.png');
 
-      const girlFile = secondPhoto.files?.[0] ||
-        await loadDefaultPhoto('girl-reference(1).png', 'girl.png');
+  imageFiles = [rumpelFile, girlFile];
 
-      imageFiles = [rumpelFile, girlFile];
-
+} catch (error) {
+  console.error('Ошибка загрузки персонажей:', error);
+  alert('Не удалось загрузить стандартные фотографии персонажей. Обнови страницу и попробуй ещё раз.');
+  return;
+}
     } else {
       if (!selectedFile) {
         alert('Загрузи фотографию.');
