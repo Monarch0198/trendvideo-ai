@@ -1295,16 +1295,17 @@ const royalPhoto = document.getElementById('royalPhoto');
 const royalPhotoLabel = document.getElementById('royalPhotoLabel');
 const royalPreview = document.getElementById('royalPreview');
 const removeRoyalPhoto = document.getElementById('removeRoyalPhoto');
-
 function updateRoyalVisibility() {
   const activeTrend = document.querySelector('.trend.active');
-  const isRoyal = activeTrend &&
+
+  const isRoyal =
+    activeMode === 'standard' &&
+    activeTrend &&
     activeTrend.querySelector('b') &&
     activeTrend.querySelector('b').textContent.includes('Король или королева');
 
   royalCard.style.display = isRoyal ? 'block' : 'none';
 }
-
 document.querySelectorAll('.trend').forEach((btn) => {
   btn.addEventListener('click', updateRoyalVisibility);
 });
