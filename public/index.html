@@ -1280,6 +1280,17 @@ const isHayEffect =
 });
 updateSecondCharacterVisibility();
 const royalCard = document.getElementById('royalCard');
+const romanceCard = document.getElementById('romanceCard');
+const romancePhoto = document.getElementById('romancePhoto');
+function updateRomanceVisibility() {
+  const activeTrend = document.querySelector('.trend.active');
+  const isRomance =
+    activeMode === 'standard' &&
+    activeTrend &&
+    activeTrend.querySelector('b') &&
+    activeTrend.querySelector('b').textContent.includes('Романтика');
+  romanceCard.style.display = isRomance ? 'block' : 'none';
+}
 const royalPhoto = document.getElementById('royalPhoto');
 const royalPhotoLabel = document.getElementById('royalPhotoLabel');
 const royalPreview = document.getElementById('royalPreview');
