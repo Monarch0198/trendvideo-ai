@@ -1270,12 +1270,15 @@ function updateSecondCharacterVisibility() {
 document.querySelectorAll('.trend').forEach((btn) => {
   btn.addEventListener('click', updateSecondCharacterVisibility);
 });
-
 changeSecondCharacter.addEventListener('click', () => {
-  secondCharacterUpload.style.display =
-    secondCharacterUpload.style.display === 'none' ? 'block' : 'none';
-});
+  const opening = secondCharacterUpload.style.display === 'none';
 
+  secondCharacterUpload.style.display = opening ? 'block' : 'none';
+
+  if (opening) {
+    secondPhotoUploadLabel.style.display = 'flex';
+  }
+});
 secondPhoto.addEventListener('change', () => {
   const file = secondPhoto.files && secondPhoto.files[0];
   if (!file) return;
