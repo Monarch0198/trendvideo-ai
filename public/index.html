@@ -1250,17 +1250,23 @@ const girlDisplay = document.getElementById('girlDisplay');
 });
 function updateSecondCharacterVisibility() {
   const activeTrend = document.querySelector('.trend.active');
-  const isHayEffect = activeTrend &&
+
+  const isHayEffect =
+    activeMode === 'standard' &&
+    activeTrend &&
     activeTrend.dataset.description &&
     activeTrend.dataset.description.includes('Румпель');
 
   secondCharacterCard.style.display = isHayEffect ? 'block' : 'none';
 
+  if (activeMode === 'standard') {
+    standardPhotoCard.style.display = isHayEffect ? 'none' : 'block';
+  }
+
   if (!isHayEffect) {
     secondCharacterUpload.style.display = 'none';
   }
 }
-
 document.querySelectorAll('.trend').forEach((btn) => {
   btn.addEventListener('click', updateSecondCharacterVisibility);
 });
