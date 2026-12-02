@@ -558,16 +558,10 @@ async function handleRequest(request, env, path) {
 
       const useMultiReferenceModel =
         mode === "custom" || imageDataList.length > 1;
-
       const model = useMultiReferenceModel
         ? "seedance-2.0-fast"
         : "seedance-1.0-pro-fast";
-            const input = {
-        prompt: prompt.trim(),
-        resolution,
-        duration: String(duration),
-        aspect_ratio: "9:16"
-      };
+
       const input = {
         prompt: prompt.trim(),
         resolution,
