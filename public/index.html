@@ -949,6 +949,7 @@ function updateGenerateButton() {
 
   generate.disabled = !ready || busy;
 }
+ function setupLocalPhotoPreview(inputId) {
   const input = document.getElementById(inputId);
   if (!input) return;
 
@@ -986,9 +987,11 @@ function updateGenerateButton() {
     }
 
     if (objectUrl) URL.revokeObjectURL(objectUrl);
+
     objectUrl = URL.createObjectURL(file);
     img.src = objectUrl;
     previewBox.style.display = 'block';
+
     updateGenerateButton();
   });
 
@@ -996,15 +999,16 @@ function updateGenerateButton() {
     input.value = '';
     img.removeAttribute('src');
     previewBox.style.display = 'none';
-updateGenerateButton();
+
+    updateGenerateButton();
+
     if (objectUrl) {
       URL.revokeObjectURL(objectUrl);
       objectUrl = null;
     }
   });
-}
-
-setupLocalPhotoPreview('customPhoto1');
+ } 
+  setupLocalPhotoPreview('customPhoto1');
 setupLocalPhotoPreview('customPhoto2');
 setupLocalPhotoPreview('animatePhoto');
 document.getElementById('customDescription').addEventListener('input', updateGenerateButton);
