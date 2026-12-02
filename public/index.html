@@ -1173,6 +1173,29 @@ updateRoyalVisibility();
   });
 });
 const secondCharacterCard = document.getElementById('secondCharacterCard');
+const rumpelPhoto = document.getElementById('rumpelPhoto');
+const rumpelDisplay = document.getElementById('rumpelDisplay');
+rumpelPhoto.addEventListener('change', () => {
+const file = rumpelPhoto.files && rumpelPhoto.files[0];
+if (!file) return;
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    alert('Выбери фото в формате JPG, PNG или WEBP.');
+    rumpelPhoto.value = '';
+    return;
+  }
+
+  if (file.size > 12 * 1024 * 1024) {
+    alert('Фото слишком большое. Выбери файл до 12 МБ.');
+    rumpelPhoto.value = '';
+    return;
+  }
+  if (rumpelDisplay.dataset.url) {
+    URL.revokeObjectURL(rumpelDisplay.dataset.url);
+  }
+  const url = URL.createObjectURL(file);
+  rumpelDisplay.dataset.url = url;
+  rumpelDisplay.src = url;
+});
 const changeSecondCharacter = document.getElementById('changeSecondCharacter');
 const secondCharacterUpload = document.getElementById('secondCharacterUpload');
 const secondPhotoUploadLabel = document.getElementById('secondPhotoUploadLabel');
