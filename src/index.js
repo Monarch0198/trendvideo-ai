@@ -562,7 +562,12 @@ async function handleRequest(request, env, path) {
       const model = useMultiReferenceModel
         ? "seedance-2.0-fast"
         : "seedance-1.0-pro-fast";
-
+            const input = {
+        prompt: prompt.trim(),
+        resolution,
+        duration: String(duration),
+        aspect_ratio: "9:16"
+      };
       const input = {
         prompt: prompt.trim(),
         resolution,
@@ -570,14 +575,13 @@ async function handleRequest(request, env, path) {
         aspect_ratio: "9:16"
       };
 
-        if (useMultiReferenceModel) {
+      if (useMultiReferenceModel) {
         input.image_urls = uploadedUrls;
       } else {
         input.first_frame_url = uploadedUrls[0];
         input.camera_fixed = false;
-            }
-
-      const taskResponse = await fetch(
+      }
+   const taskResponse = await fetch(
         "https://mixmedia.tech/api/v1/jobs/createTask",
         {
           method: "POST",
