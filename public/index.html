@@ -1264,17 +1264,18 @@ setupCharacterPhoto(
 );
 function updateSecondCharacterVisibility() {
   const activeTrend = document.querySelector('.trend.active');
-  const isHayEffect =
+const isHayEffect =
     activeMode === 'standard' &&
     activeTrend &&
     activeTrend.dataset.description &&
     activeTrend.dataset.description.includes('Румпель');
   secondCharacterCard.style.display = isHayEffect ? 'block' : 'none';
   if (activeMode === 'standard') {
-    standardPhotoCard.style.display = isHayEffect ? 'none' : 'block';
+    standardPhotoCard.style.display =
+      !activeTrend || isHayEffect ? 'none' : 'block';
   }
 }
-document.querySelectorAll('.trend').forEach((btn) => {
+  document.querySelectorAll('.trend').forEach((btn) => {
   btn.addEventListener('click', updateSecondCharacterVisibility);
 });
 updateSecondCharacterVisibility();
