@@ -1,4 +1,4 @@
-<!doctype html>
+2<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -1760,7 +1760,6 @@ supportForm.addEventListener('submit', async (event) => {
     supportStatus.style.color = '#ffd1d1';
     supportStatus.textContent =
       error.message || 'Ошибка отправки. Попробуй ещё раз.';
-
   } finally {
     supportSubmit.disabled = false;
     supportSubmit.textContent = 'Отправить сообщение ✉️';
@@ -1770,5 +1769,21 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 </script>
+<section class="faq-section" style="max-width:900px;margin:50px auto;padding:24px;color:inherit;">
+  <h2>Как создать AI-видео из фотографии?</h2>
+  <p>TrendVideo AI — сервис для подготовки коротких видео на основе фотографий с помощью искусственного интеллекта. Выберите эффект, загрузите изображение и подготовьте идею для будущего ролика.</p>
+
+  <h2>Как оживить фотографию нейросетью?</h2>
+  <p>Чтобы оживить фотографию, выберите подходящий видеоэффект и используйте изображение в качестве основы для создания короткого AI-видео.</p>
+
+  <h2>Можно ли сделать танец из фотографии?</h2>
+  <p>Да, для этого подходят эффекты с танцевальными движениями и анимацией персонажей.</p>
+
+  <h2>Какие фотографии подходят?</h2>
+  <p>Лучше использовать чёткие фотографии с хорошо различимым главным объектом.</p>
+
+  <h2>Можно ли создать видео бесплатно?</h2>
+  <p>Сервис находится в тестовом режиме. Доступность генерации и её стоимость будут объявлены отдельно.</p>
+</section>
 </body></html>
  
