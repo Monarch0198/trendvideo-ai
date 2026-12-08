@@ -374,12 +374,15 @@ async function handleRequest(request, env, path) {
   if (request.method !== "POST") {
     return json({ error: "Метод не поддерживается" }, 405);
   }
-
+    const allowedOrigins = [
+    "https://trendvideo-ai.ru",
+    "https://www.trendvideo-ai.ru",
+    "https://trendvideo-ai.trendvideo-ai.workers.dev"
+  ];
   const origin = request.headers.get("Origin");
-  if (origin && origin !== "https://trendvideo-ai.trendvideo-ai.workers.dev") {
+  if (origin && !allowedOrigins.includes(origin)) {
     return json({ error: "Запрос запрещён" }, 403);
   }
-
   if (!env.MIXMEDIA_API_KEY || !env.TRENDVIDEO_ACCESS_CODE) {
     return json({ error: "Не настроены секреты сервера" }, 500);
   }
