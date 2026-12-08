@@ -801,7 +801,18 @@ footer {
 <p class="note">Код нужен, чтобы посторонние не могли запускать платную генерацию на твоём аккаунте.</p>
 </section>
 <button class="primary" id="generate" disabled>Создать видео ✨</button>
-<div class="status" id="status" role="status" aria-live="polite"></div>
+<div style="margin-top:15px;font-size:13px;text-align:left;">
+  <label style="display:flex;gap:8px;align-items:flex-start;">
+    <input type="checkbox" id="consent" style="margin-top:3px;">
+    <span>
+      Я принимаю условия
+      <a href="/oferta.html" target="_blank">публичной оферты</a>
+      и ознакомлен с
+      <a href="/privacy.html" target="_blank">политикой конфиденциальности</a>.
+    </span>
+  </label>
+</div>
+  <div class="status" id="status" role="status" aria-live="polite"></div>
 <div id="result" class="card" style="display:none">
 <label class="label">Твоё видео готово</label>
 <video id="videoResult" controls playsinline style="width:100%;border-radius:12px;background:#080910"></video>
