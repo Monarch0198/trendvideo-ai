@@ -477,25 +477,6 @@ async function handleRequest(request, env, path) {
       if (!ALLOWED_RESOLUTIONS.has(resolution)) {
         return json({ error: "Недопустимое разрешение" }, 400);
       }
-
-      if (!env.OPENAI_API_KEY) {
-        return json({
-          error: "Не настроена проверка безопасности"
-        }, 500);
-      }
-
-      const flagged = await moderateContent(
-        env,
-        prompt.trim(),
-        imageDataList
-      );
-
-      if (flagged) {
-        return json({
-          error: "Фото или описание не прошли проверку безопасности"
-        }, 400);
-      }
-
       const uploadedUrls = [];
 
       for (const imageData of imageDataList) {
