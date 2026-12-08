@@ -977,7 +977,11 @@ function updateGenerateButton() {
   const consent = document.getElementById('consent');
 generate.disabled = !ready || busy || !consent?.checked;
 }
- function setupLocalPhotoPreview(inputId) {
+ const consentCheckbox = document.getElementById('consent');
+if (consentCheckbox) {
+  consentCheckbox.addEventListener('change', updateGenerateButton);
+}
+  function setupLocalPhotoPreview(inputId) {
   const input = document.getElementById(inputId);
   if (!input) return;
 
