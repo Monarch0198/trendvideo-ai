@@ -974,7 +974,8 @@ function updateGenerateButton() {
     );
   }
 
-  generate.disabled = !ready || busy;
+  const consent = document.getElementById('consent');
+generate.disabled = !ready || busy || !consent?.checked;
 }
  function setupLocalPhotoPreview(inputId) {
   const input = document.getElementById(inputId);
