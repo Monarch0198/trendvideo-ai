@@ -792,26 +792,23 @@ footer {
   <p class="note" id="priceEstimate">
     Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.
   </p>
-</div>
-</section>
 
-  <section class="card">
-<label class="label" for="accessCode">Защитный код доступа</label>
-<input id="accessCode" type="password" autocomplete="off" placeholder="Введите код доступа">
-<p class="note">Код нужен, чтобы посторонние не могли запускать платную генерацию на твоём аккаунте.</p>
-</section>
-<button class="primary" id="generate" disabled>Создать видео ✨</button>
-<div style="margin-top:15px;font-size:13px;text-align:left;">
-  <label style="display:flex;gap:8px;align-items:flex-start;">
-    <input type="checkbox" id="consent" style="margin-top:3px;">
+<div style="margin-top:16px;padding:14px 15px;border:1px solid rgba(168,85,247,0.3);border-radius:14px;background:rgba(168,85,247,0.07);">
+  <label style="display:flex;align-items:flex-start;gap:11px;cursor:pointer;font-size:14px;line-height:1.55;color:#eee;">
+    <input
+      type="checkbox"
+      id="consent"
+      style="appearance:auto;-webkit-appearance:checkbox;width:19px;min-width:19px;height:19px;flex:0 0 19px;margin:2px 0 0;padding:0;border:0;border-radius:4px;background:transparent;box-shadow:none;accent-color:#a855f7;cursor:pointer;"
+    >
     <span>
       Я принимаю условия
-      <a href="/oferta.html" target="_blank">публичной оферты</a>
+      <a href="/oferta.html" target="_blank" style="color:#c084fc;text-decoration:underline;">публичной оферты</a>
       и ознакомлен с
-      <a href="/privacy.html" target="_blank">политикой конфиденциальности</a>.
+      <a href="/privacy.html" target="_blank" style="color:#c084fc;text-decoration:underline;">политикой конфиденциальности</a>.
     </span>
   </label>
 </div>
+
   <div class="status" id="status" role="status" aria-live="polite"></div>
 <div id="result" class="card" style="display:none">
 <label class="label">Твоё видео готово</label>
