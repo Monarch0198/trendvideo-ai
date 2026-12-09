@@ -150,6 +150,11 @@ h1 span {
   box-shadow: 0 15px 45px rgba(0,0,0,.28);
 }
 
+.card:has(.animation-dropdown.open) {
+  position: relative;
+  z-index: 10000;
+  overflow: visible;
+    }
 .label {
   display: block;
   margin-bottom: 12px;
