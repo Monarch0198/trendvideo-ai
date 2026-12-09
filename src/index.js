@@ -1,706 +1,555 @@
-const MAX_IMAGE_DATA_LENGTH = 5000000;
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+
+const MAX_IMAGE_DATA_LENGTH = 5_000_000;
 const ALLOWED_DURATIONS = new Set([5, 8, 10, 12]);
 const ALLOWED_RESOLUTIONS = new Set(["480p", "720p"]);
+
 const PRICES = {
   standard: {
-    "5-480p": 39,
-    "5-720p": 59,
-    "8-480p": 59,
-    "8-720p": 79,
-    "10-480p": 69,
-    "10-720p": 89,
-    "12-480p": 89,
-    "12-720p": 99
+    "5-480p": 39, "5-720p": 59,
+    "8-480p": 59, "8-720p": 79,
+    "10-480p": 69, "10-720p": 89,
+    "12-480p": 89, "12-720p": 99
   },
   custom: {
-    "5-480p": 39,
-    "5-720p": 59,
-    "8-480p": 59,
-    "8-720p": 79,
-    "10-480p": 69,
-    "10-720p": 89,
-    "12-480p": 89,
-    "12-720p": 99
+    "5-480p": 39, "5-720p": 59,
+    "8-480p": 59, "8-720p": 79,
+    "10-480p": 69, "10-720p": 89,
+    "12-480p": 89, "12-720p": 99
   },
   animate: {
-    "5-480p": 19,
-    "5-720p": 29,
-    "8-480p": 29,
-    "8-720p": 39,
-    "10-480p": 39,
-    "10-720p": 49,
-    "12-480p": 49,
-    "12-720p": 59
+    "5-480p": 19, "5-720p": 29,
+    "8-480p": 29, "8-720p": 39,
+    "10-480p": 39, "10-720p": 49,
+    "12-480p": 49, "12-720p": 59
   }
 };
-function json(data, status = 200) {
-  return Response.json(data, {
+
+const SITE_ORIGINS = new Set([
+  "https://trendvideo-ai.ru",
+  "https://www.trendvideo-ai.ru",
+  "https://trendvideo-ai.trendvideo-ai.workers.dev"
+]);
+
+function hash(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function md5(value) {
+  return createHash("md5").update(value).digest("hex").toUpperCase();
+}
+
+function json(data, status = 200, origin = "*") {
+  return new Response(JSON.stringify(data), {
     status,
-    headers: { "Cache-Control": "no-store" }
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type"
+    }
   });
 }
 
-function errorMessage(data) {
-  return data?.detail || data?.message || data?.error || "Ошибка сервиса генерации";
+function plain(text, status = 200) {
+  return new Response(text, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8" }
+  });
 }
-async function createOrder(request, env) {
+
+function getOrigin(request) {
+  const origin = request.headers.get("Origin") || "";
+  return SITE_ORIGINS.has(origin) ? origin : "https://trendvideo-ai.ru";
+}
+
+function validOrigin(request) {
   const origin = request.headers.get("Origin");
-  if (origin !== "https://trendvideo-ai.trendvideo-ai.workers.dev") {
-    return json({ error: "Запрос с этого сайта запрещён." }, 403);
-  }
+  return !origin || SITE_ORIGINS.has(origin);
+}
 
-  if (request.method !== "POST") {
-    return json({ error: "Метод не поддерживается." }, 405);
-  }
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const x = Buffer.from(a.toUpperCase());
+  const y = Buffer.from(b.toUpperCase());
+  return x.length === y.length && timingSafeEqual(x, y);
+}
 
-  if (!env.DB) {
-    return json({ error: "База данных не подключена." }, 503);
-  }
+function makeToken() {
+  return crypto.randomUUID() + crypto.randomUUID();
+}
+
+async function createOrder(request, env) {
+  const origin = getOrigin(request);
+
+  if (!validOrigin(request)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  if (request.method !== "POST") return json({ error: "Метод не поддерживается" }, 405, origin);
+  if (!env.DB) return json({ error: "База данных не подключена" }, 500, origin);
 
   let body;
-
   try {
     body = await request.json();
   } catch {
-    return json({ error: "Некорректный JSON." }, 400);
+    return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
-  const email = typeof body.email === "string"
-    ? body.email.trim().toLowerCase()
-    : "";
-
-  if (
-    email.length > 254 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-  ) {
-    return json({ error: "Укажите корректный email." }, 400);
-  }
-
-  const mode = body.mode;
+  const email = String(body.email || "").trim().toLowerCase();
+  const mode = String(body.mode || "standard");
   const duration = Number(body.duration);
-  const resolution = body.resolution;
+  const resolution = String(body.resolution || "");
+  const prompt = String(body.prompt || "").trim();
 
-  if (!Object.hasOwn(PRICES, mode)) {
-    return json({ error: "Неизвестный режим видео." }, 400);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return json({ error: "Укажите правильный email" }, 400, origin);
   }
 
-  if (!ALLOWED_DURATIONS.has(duration)) {
-    return json({ error: "Недопустимая длительность." }, 400);
-  }
+  if (!PRICES[mode]) return json({ error: "Неизвестный режим видео" }, 400, origin);
+  if (!ALLOWED_DURATIONS.has(duration)) return json({ error: "Неверная длительность" }, 400, origin);
+  if (!ALLOWED_RESOLUTIONS.has(resolution)) return json({ error: "Неверное качество" }, 400, origin);
+  if (prompt.length > 5000) return json({ error: "Слишком длинное описание" }, 400, origin);
 
-  if (!ALLOWED_RESOLUTIONS.has(resolution)) {
-    return json({ error: "Недопустимое качество." }, 400);
-  }
-
-  const priceRubles = PRICES[mode][`${duration}-${resolution}`];
-
-  if (!priceRubles) {
-    return json({ error: "Не удалось рассчитать стоимость." }, 400);
-  }
-
-  const prompt = typeof body.prompt === "string"
-    ? body.prompt.trim()
-    : "";
-
-  if (prompt.length > 5000) {
-    return json({ error: "Описание слишком длинное." }, 400);
-  }
+  const price = PRICES[mode][`${duration}-${resolution}`];
+  if (!price) return json({ error: "Не удалось рассчитать стоимость" }, 400, origin);
 
   const orderId = crypto.randomUUID();
   const userId = crypto.randomUUID();
-  const accessToken = crypto.randomUUID() + crypto.randomUUID();
-
-  const tokenHashBuffer = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(accessToken)
-  );
-
-  const tokenHash = Array.from(new Uint8Array(tokenHashBuffer))
-    .map(byte => byte.toString(16).padStart(2, "0"))
-    .join("");
-
-  const amountKopecks = priceRubles * 100;
+  const accessToken = makeToken();
+  const tokenHash = hash(accessToken);
+  const amountKopecks = price * 100;
 
   try {
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO users (id) VALUES (?)"
-      ).bind(userId),
+        "INSERT INTO users (id, email, created_at) VALUES (?, ?, datetime('now'))"
+      ).bind(userId, email),
 
       env.DB.prepare(`
-        INSERT INTO orders (
-          id,
-          user_id,
-          amount_kopecks,
-          status,
-          email,
-          video_mode,
-          duration,
-          resolution,
-          prompt
-        )
-        VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?)
-      `).bind(
-        orderId,
-        userId,
-        amountKopecks,
-        email,
-        mode,
-        duration,
-        resolution,
-        prompt
-      ),
+        INSERT INTO orders
+        (id, user_id, amount_kopecks, status, created_at, updated_at,
+         email, video_mode, duration, resolution, prompt, payment_provider)
+        VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
+                ?, ?, ?, ?, ?, 'robokassa')
+      `).bind(orderId, userId, amountKopecks, email, mode, duration, resolution, prompt),
 
       env.DB.prepare(`
-        INSERT INTO order_access_tokens (
-          id,
-          order_id,
-          token_hash,
-          expires_at
-        )
-        VALUES (?, ?, ?, unixepoch() + 2592000)
-      `).bind(
-        crypto.randomUUID(),
-        orderId,
-        tokenHash
-      )
+        INSERT INTO order_access_tokens
+        (id, order_id, token_hash, expires_at, created_at)
+        VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
+      `).bind(crypto.randomUUID(), orderId, tokenHash)
     ]);
-
-    return json({
-      orderId,
-      accessToken,
-      amountKopecks,
-      amountRubles: priceRubles,
-      status: "created"
-    }, 201);
-
-  } catch {
-    return json({
-      error: "Не удалось создать заказ. Попробуйте позже."
-    }, 500);
+  } catch (error) {
+    return json({ error: "Не удалось создать заказ", details: String(error) }, 500, origin);
   }
+
+  const login = env.ROBOKASSA_MERCHANT_LOGIN;
+  const password1 = env.ROBOKASSA_PASSWORD_1;
+
+  if (!login || !password1) {
+    return json({ error: "Платёжная система пока не настроена" }, 503, origin);
+  }
+
+  let invoiceId = randomInt(100000000, 999999999);
+  let attempts = 0;
+
+  while (attempts < 5) {
+    const exists = await env.DB.prepare(
+      "SELECT id FROM orders WHERE provider_payment_id = ?"
+    ).bind(String(invoiceId)).first();
+
+    if (!exists) break;
+    invoiceId = randomInt(100000000, 999999999);
+    attempts++;
+  }
+
+  const amount = (price).toFixed(2);
+  const signature = md5(`${login}:${amount}:${invoiceId}:${password1}`);
+  const description = encodeURIComponent("Заказ TrendVideo AI " + invoiceId);
+
+  const paymentUrl =
+    "https://auth.robokassa.ru/Merchant/Index.aspx" +
+    `?MerchantLogin=${encodeURIComponent(login)}` +
+    `&OutSum=${amount}` +
+    `&InvId=${invoiceId}` +
+    `&Description=${description}` +
+    `&SignatureValue=${signature}` +
+    `&Email=${encodeURIComponent(email)}` +
+    "&Culture=ru";
+
+  await env.DB.prepare(
+    "UPDATE orders SET provider_payment_id = ?, updated_at = datetime('now') WHERE id = ?"
+  ).bind(String(invoiceId), orderId).run();
+
+  return json({
+    orderId,
+    accessToken,
+    amountRubles: price,
+    amountKopecks,
+    paymentUrl,
+    status: "created"
+  }, 200, origin);
 }
 
 async function getOrder(request, env) {
-  if (request.method !== "GET") {
-    return json({ error: "Метод не поддерживается." }, 405);
-  }
-
+  const origin = getOrigin(request);
   const url = new URL(request.url);
-  const orderId = url.searchParams.get("id");
+  const id = url.searchParams.get("id");
   const token = url.searchParams.get("token");
 
-  if (!orderId || !token || token.length > 200) {
-    return json({ error: "Ссылка на заказ недействительна." }, 400);
+  if (!id || !token) return json({ error: "Не указан заказ или ключ доступа" }, 400, origin);
+
+  const access = await env.DB.prepare(`
+    SELECT order_id FROM order_access_tokens
+    WHERE order_id = ? AND token_hash = ?
+      AND expires_at > datetime('now')
+  `).bind(id, hash(token)).first();
+
+  if (!access) return json({ error: "Заказ не найден или срок доступа истёк" }, 403, origin);
+
+  const order = await env.DB.prepare(`
+    SELECT id, amount_kopecks, status, video_mode, duration,
+           resolution, generation_task_id
+    FROM orders WHERE id = ?
+  `).bind(id).first();
+
+  if (!order) return json({ error: "Заказ не найден" }, 404, origin);
+
+  return json({
+    orderId: order.id,
+    amountKopecks: order.amount_kopecks,
+    amountRubles: order.amount_kopecks / 100,
+    status: order.status,
+    mode: order.video_mode,
+    duration: order.duration,
+    resolution: order.resolution,
+    requestId: order.generation_task_id
+  }, 200, origin);
+}
+
+async function robokassaResult(request, env) {
+  if (request.method !== "POST") return plain("Method Not Allowed", 405);
+
+  const form = await request.formData();
+  const outSum = String(form.get("OutSum") || "");
+  const invoiceId = String(form.get("InvId") || "");
+  const signature = String(form.get("SignatureValue") || "");
+
+  if (!outSum || !invoiceId || !signature || !env.ROBOKASSA_PASSWORD_2) {
+    return plain("Bad request", 400);
   }
+
+  const expected = md5(`${outSum}:${invoiceId}:${env.ROBOKASSA_PASSWORD_2}`);
+  if (!safeEqual(signature, expected)) return plain("Bad signature", 403);
+
+  const order = await env.DB.prepare(`
+    SELECT id, amount_kopecks, status
+    FROM orders WHERE provider_payment_id = ?
+  `).bind(invoiceId).first();
+
+  if (!order) return plain("Order not found", 404);
+
+  const paidKopecks = Math.round(Number(outSum) * 100);
+  if (!Number.isFinite(paidKopecks) || paidKopecks !== order.amount_kopecks) {
+    return plain("Wrong amount", 400);
+  }
+
+  const eventId = `robokassa-${invoiceId}`;
 
   try {
-    const tokenHash = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(token)
-    );
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO payment_events
+      (id, provider, provider_event_id, status, created_at)
+      VALUES (?, 'robokassa', ?, 'paid', datetime('now'))
+    `).bind(crypto.randomUUID(), eventId).run();
 
-    const hash = Array.from(new Uint8Array(tokenHash))
-      .map(byte => byte.toString(16).padStart(2, "0"))
-      .join("");
-
-    const access = await env.DB.prepare(`
-      SELECT id
-      FROM order_access_tokens
-      WHERE order_id = ?
-        AND token_hash = ?
-        AND expires_at > unixepoch()
-      LIMIT 1
-    `).bind(orderId, hash).first();
-
-    if (!access) {
-      return json({ error: "Ссылка недействительна или истекла." }, 403);
-    }
-
-    const order = await env.DB.prepare(`
-      SELECT id, amount_kopecks, status, video_mode,
-             duration, resolution, created_at, updated_at
-      FROM orders
+    await env.DB.prepare(`
+      UPDATE orders
+      SET status = CASE WHEN status = 'created' THEN 'paid' ELSE status END,
+          updated_at = datetime('now')
       WHERE id = ?
-      LIMIT 1
-    `).bind(orderId).first();
-
-    if (!order) {
-      return json({ error: "Заказ не найден." }, 404);
-    }
-
-    return json({ order });
+    `).bind(order.id).run();
   } catch {
-    return json({ error: "Не удалось загрузить заказ." }, 500);
+    return plain("Database error", 500);
   }
+
+  return plain(`OK${invoiceId}`);
 }
-async function sendSupportMessage(request, env) {
-  if (request.method !== "POST") {
-    return json({ error: "Метод не поддерживается." }, 405);
-  }
 
-  if (
-    request.headers.get("Origin") !==
-    "https://trendvideo-ai.trendvideo-ai.workers.dev"
-  ) {
-    return json({ error: "Запрос с этого сайта запрещён." }, 403);
-  }
+async function startGeneration(request, env) {
+  const origin = getOrigin(request);
 
-  if (!env.RESEND_API_KEY) {
-    return json({ error: "Отправка писем не настроена." }, 503);
-  }
+  if (!validOrigin(request)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  if (request.method !== "POST") return json({ error: "Метод не поддерживается" }, 405, origin);
+
+  if (!env.MIXMEDIA_API_KEY) return json({ error: "Сервис генерации не настроен" }, 503, origin);
 
   let body;
-
   try {
     body = await request.json();
   } catch {
-    return json({ error: "Некорректный запрос." }, 400);
+    return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  const email = typeof body.email === "string"
-    ? body.email.trim()
-    : "";
-  const order = typeof body.order === "string"
-    ? body.order.trim()
-    : "";
-  const message = typeof body.message === "string"
-    ? body.message.trim()
-    : "";
+  const orderId = String(body.orderId || "");
+  const accessToken = String(body.accessToken || "");
 
-  if (!name || name.length > 80) {
-    return json({ error: "Проверьте имя." }, 400);
+  if (!orderId || !accessToken) return json({ error: "Нет данных заказа" }, 400, origin);
+
+  const access = await env.DB.prepare(`
+    SELECT order_id FROM order_access_tokens
+    WHERE order_id = ? AND token_hash = ?
+      AND expires_at > datetime('now')
+  `).bind(orderId, hash(accessToken)).first();
+
+  if (!access) return json({ error: "Нет доступа к заказу" }, 403, origin);
+
+  const order = await env.DB.prepare(`
+    SELECT * FROM orders WHERE id = ?
+  `).bind(orderId).first();
+
+  if (!order) return json({ error: "Заказ не найден" }, 404, origin);
+  if (order.status === "generating" && order.generation_task_id) {
+    return json({ requestId: order.generation_task_id, status: "IN_PROGRESS" }, 200, origin);
+  }
+  if (order.status !== "paid") {
+    return json({ error: "Сначала необходимо оплатить заказ" }, 402, origin);
   }
 
-  if (
-    email.length > 254 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-  ) {
-    return json({ error: "Укажите корректную почту." }, 400);
+  const images = Array.isArray(body.images) ? body.images : [];
+  if (images.length < 1 || images.length > 2) {
+    return json({ error: "Загрузите одну или две фотографии" }, 400, origin);
   }
 
-  if (order.length > 100) {
-    return json({ error: "Номер заказа слишком длинный." }, 400);
+  for (const image of images) {
+    if (typeof image !== "string" ||
+        image.length > MAX_IMAGE_DATA_LENGTH ||
+        !/^data:image\/(jpeg|png|webp);base64,/i.test(image)) {
+      return json({ error: "Формат фотографии не поддерживается или файл слишком большой" }, 400, origin);
+    }
   }
 
-  if (!message || message.length > 3000) {
-    return json({ error: "Проверьте текст сообщения." }, 400);
+  const prompt = String(body.prompt || order.prompt || "").trim();
+  if (!prompt || prompt.length > 5000) {
+    return json({ error: "Не указано описание видео" }, 400, origin);
   }
 
-  const text = [
-    "Новое обращение в поддержку TrendVideo AI",
-    "",
-    `Имя: ${name}`,
-    `Почта для ответа: ${email}`,
-    `Номер заказа: ${order || "Не указан"}`,
-    "",
-    "Сообщение:",
-    message
-  ].join("\n");
+  const uploadHeaders = { Authorization: `Bearer ${env.MIXMEDIA_API_KEY}` };
+  const uploadedImages = [];
 
-  try {
-    const response = await fetch("https://api.resend.com/emails", {
+  for (const dataUrl of images) {
+    const match = dataUrl.match(/^data:image\/(jpeg|png|webp);base64,(.+)$/i);
+    const mime = match[1].toLowerCase();
+    const binary = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
+    const ext = mime === "jpeg" ? "jpg" : mime;
+
+    const file = new FormData();
+    file.append("file", new Blob([binary], { type: `image/${mime}` }), `photo.${ext}`);
+
+    const uploadResponse = await fetch("https://mixmedia.tech/api/v1/files/upload", {
       method: "POST",
-      headers: {
-        "Authorization": `Bearer ${env.RESEND_API_KEY}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from: "TrendVideo AI <onboarding@resend.dev>",
-        to: ["trendvideo.support@gmail.com"],
-        reply_to: email,
-        subject: "Новое обращение в поддержку",
-        text
-      })
+      headers: uploadHeaders,
+      body: file
     });
 
-    const result = await response.json().catch(() => ({}));
+    const uploadData = await uploadResponse.json().catch(() => ({}));
+    const imageUrl = uploadData.data?.url || uploadData.url;
 
-    if (!response.ok) {
-      return json({
-        error: "Не удалось отправить письмо. Попробуйте позже."
-      }, 502);
+    if (!uploadResponse.ok || !imageUrl) {
+      return json({ error: "Не удалось загрузить фотографию в сервис генерации" }, 502, origin);
     }
 
-    return json({ ok: true });
+    uploadedImages.push(imageUrl);
+  }
 
+  const model = order.video_mode === "custom" || uploadedImages.length === 2
+    ? "seedance-2.0-fast"
+    : "seedance-1.0-pro-fast";
+
+  const input = {
+    prompt,
+    image_urls: uploadedImages,
+    duration: Number(order.duration),
+    resolution: order.resolution,
+    aspect_ratio: "9:16"
+  };
+
+  const createResponse = await fetch("https://mixmedia.tech/api/v1/jobs/createTask", {
+    method: "POST",
+    headers: {
+      ...uploadHeaders,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ model, input })
+  });
+
+  const createData = await createResponse.json().catch(() => ({}));
+  const taskId = createData.data?.taskId || createData.taskId;
+
+  if (!createResponse.ok || !taskId) {
+    return json({
+      error: "Не удалось запустить генерацию",
+      details: createData
+    }, 502, origin);
+  }
+
+  await env.DB.prepare(`
+    UPDATE orders
+    SET status = 'generating',
+        generation_task_id = ?,
+        updated_at = datetime('now')
+    WHERE id = ? AND status = 'paid'
+  `).bind(taskId, orderId).run();
+
+  return json({ requestId: taskId, status: "IN_QUEUE" }, 200, origin);
+}
+
+async function generationStatus(request, env) {
+  const origin = getOrigin(request);
+
+  if (!validOrigin(request)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
+
+  let body;
+  try {
+    body = await request.json();
   } catch {
-    return json({
-      error: "Ошибка отправки письма."
-    }, 502);
+    return json({ error: "Неверный формат данных" }, 400, origin);
   }
+
+  const orderId = String(body.orderId || "");
+  const accessToken = String(body.accessToken || "");
+
+  const access = await env.DB.prepare(`
+    SELECT order_id FROM order_access_tokens
+    WHERE order_id = ? AND token_hash = ?
+      AND expires_at > datetime('now')
+  `).bind(orderId, hash(accessToken)).first();
+
+  if (!access) return json({ error: "Нет доступа к заказу" }, 403, origin);
+
+  const order = await env.DB.prepare(`
+    SELECT status, generation_task_id FROM orders WHERE id = ?
+  `).bind(orderId).first();
+
+  if (!order || !order.generation_task_id) {
+    return json({ error: "Генерация ещё не запущена" }, 404, origin);
+  }
+
+  if (!env.MIXMEDIA_API_KEY) return json({ error: "Сервис генерации не настроен" }, 503, origin);
+
+  const response = await fetch("https://mixmedia.tech/api/v1/jobs/recordInfo", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ taskId: order.generation_task_id })
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) return json({ error: "Не удалось проверить статус генерации" }, 502, origin);
+
+  const task = data.data || data;
+  const status = String(task.status || "").toUpperCase();
+
+  if (status === "FAILED" || status === "FAILURE") {
+    await env.DB.prepare(`
+      UPDATE orders SET status = 'failed', updated_at = datetime('now') WHERE id = ?
+    `).bind(orderId).run();
+
+    return json({ status: "FAILED", error: task.error || "Ошибка генерации" }, 200, origin);
+  }
+
+  if (status === "COMPLETED" || status === "SUCCESS") {
+    const videoUrl = task.output?.video_url ||
+      task.output?.videoUrl ||
+      task.videoUrl ||
+      task.video_url;
+
+    if (!videoUrl) return json({ status: "IN_PROGRESS" }, 200, origin);
+
+    await env.DB.prepare(`
+      UPDATE orders SET status = 'completed', updated_at = datetime('now') WHERE id = ?
+    `).bind(orderId).run();
+
+    return json({ status: "COMPLETED", videoUrl }, 200, origin);
+  }
+
+  return json({ status: status || "IN_PROGRESS" }, 200, origin);
 }
-async function moderateContent(env, prompt, imageDataList) {
-  const input = [
-    { type: "text", text: prompt }
-  ];
 
-  for (const imageData of imageDataList) {
-    input.push({
-      type: "image_url",
-      image_url: { url: imageData }
-    });
-  }
+async function sendSupportMessage(request, env) {
+  const origin = getOrigin(request);
+  if (!validOrigin(request)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  if (request.method !== "POST") return json({ error: "Метод не поддерживается" }, 405, origin);
+  if (!env.RESEND_API_KEY) return json({ error: "Почта поддержки пока не настроена" }, 503, origin);
 
-  const response = await fetch(
-    "https://api.openai.com/v1/moderations",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.OPENAI_API_KEY}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: "omni-moderation-latest",
-        input
-      })
-    }
-  );
-
-  if (!response.ok) {
-    throw new Error("Не удалось проверить содержимое.");
-  }
-
-  const data = await response.json();
-
-  if (!data.results || !data.results[0]) {
-    throw new Error("Нет результата проверки.");
-  }
-
-  return data.results[0].flagged === true;
-}
-async function handleRequest(request, env, path) {
-  if (request.method !== "POST") {
-    return json({ error: "Метод не поддерживается" }, 405);
-  }
-    const allowedOrigins = [
-    "https://trendvideo-ai.ru",
-    "https://www.trendvideo-ai.ru",
-    "https://trendvideo-ai.trendvideo-ai.workers.dev"
-  ];
-  const origin = request.headers.get("Origin");
-  if (origin && !allowedOrigins.includes(origin)) {
-    return json({ error: "Запрос запрещён" }, 403);
-  }
-  if (!env.MIXMEDIA_API_KEY || !env.TRENDVIDEO_ACCESS_CODE) {
-    return json({ error: "Не настроены секреты сервера" }, 500);
-  }
-
+  let body;
   try {
-    const body = await request.json();
-
-    if (body.accessCode !== env.TRENDVIDEO_ACCESS_CODE) {
-      return json({ error: "Неверный код доступа" }, 403);
-    }
-
-    const headers = {
-      Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
-    };
-
-    if (path === "/api/start-generation") {
-      const { prompt, duration, resolution } = body;
-      const mode = body.mode || "standard";
-     let imageDataList;
-     if (mode === "custom") {
-        if (
-          !Array.isArray(body.imageDataList) ||
-          body.imageDataList.length < 1 ||
-          body.imageDataList.length > 2
-        ) {
-          return json({
-            error: "Для своей идеи загрузите одну или две фотографии"
-          }, 400);
-        }
-
-        imageDataList = body.imageDataList;
-
-      } else if (
-        mode === "standard" ||
-        mode === "animate" ||
-        mode === "romance" ||
-        mode === "royal"
-      ) {
-        if (typeof body.imageData !== "string") {
-          return json({
-            error: "Необходимо загрузить первую фотографию"
-          }, 400);
-        }
-
-        imageDataList = [body.imageData];
-
-        if (body.secondImageData) {
-          imageDataList.push(body.secondImageData);
-        }
-
-        if (imageDataList.length > 2) {
-          return json({
-            error: "Можно загрузить не более двух фотографий"
-          }, 400);
-        }
-
-      } else {
-        return json({ error: "Неизвестный режим видео" }, 400);
-      }
-
-      if (
-        imageDataList.some(imageData =>
-          typeof imageData !== "string" ||
-          imageData.length > MAX_IMAGE_DATA_LENGTH
-        )
-      ) {
-
-        return json({
-          error: "Одна из фотографий слишком большая"
-        }, 400);
-      }
-
-      if (
-        imageDataList.some(imageData =>
-          !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageData)
-        )
-      ) {
-        return json({
-          error: "Неподдерживаемый формат фотографии"
-        }, 400);
-      }
-
-      if (typeof prompt !== "string" || !prompt.trim()) {
-        return json({ error: "Не указан текст задания" }, 400);
-      }
-
-      if (prompt.trim().length > 5000) {
-        return json({ error: "Описание слишком длинное" }, 400);
-      }
-
-      if (!ALLOWED_DURATIONS.has(Number(duration))) {
-        return json({ error: "Недопустимая длительность видео" }, 400);
-      }
-
-      if (!ALLOWED_RESOLUTIONS.has(resolution)) {
-        return json({ error: "Недопустимое разрешение" }, 400);
-      }
-      const uploadedUrls = [];
-
-      for (const imageData of imageDataList) {
-        const match = imageData.match(
-          /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/
-        );
-
-        const mimeType = match[1];
-        const base64 = match[2];
-
-        let bytes;
-
-        try {
-          const binary = atob(base64);
-          bytes = new Uint8Array(binary.length);
-
-          for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
-          }
-        } catch {
-          return json({
-            error: "Не удалось прочитать фотографию"
-          }, 400);
-        }
-
-        const extension = mimeType === "image/png"
-          ? "png"
-          : mimeType === "image/webp"
-            ? "webp"
-            : "jpg";
-
-        const form = new FormData();
-
-        form.append(
-          "file",
-          new Blob([bytes], { type: mimeType }),
-          `photo.${extension}`
-        );
-
-        const uploadResponse = await fetch(
-          "https://mixmedia.tech/api/v1/files/upload",
-          {
-            method: "POST",
-            headers,
-            body: form
-          }
-        );
-
-        const uploadData = await uploadResponse.json();
-
-        if (!uploadResponse.ok || !uploadData.data?.url) {
-          return json({
-            error: uploadData.msg ||
-              "Не удалось загрузить фотографию в MixMedia"
-          }, uploadResponse.status || 502);
-        }
-
-        uploadedUrls.push(uploadData.data.url);
-      }
-
-      const useMultiReferenceModel =
-        mode === "custom" || imageDataList.length > 1;
-      const model = useMultiReferenceModel
-        ? "seedance-2.0-fast"
-        : "seedance-1.0-pro-fast";
-
-      const input = {
-        prompt: prompt.trim(),
-        resolution,
-        duration: String(duration),
-        aspect_ratio: "9:16"
-      };
-
-      if (useMultiReferenceModel) {
-        input.image_urls = uploadedUrls;
-      } else {
-        input.first_frame_url = uploadedUrls[0];
-        input.camera_fixed = false;
-      }
-   const taskResponse = await fetch(
-        "https://mixmedia.tech/api/v1/jobs/createTask",
-        {
-          method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            model,
-            input
-          })
-        }
-      );
-
-      const taskData = await taskResponse.json();
-      const taskId = taskData.data?.taskId;
-
-      if (!taskResponse.ok || !taskId) {
-        return json({
-          error: taskData.msg ||
-            "MixMedia не смог создать задачу"
-        }, taskResponse.status || 502);
-      }
-
-      return json({
-        requestId: taskId,
-        status: "IN_QUEUE"
-      });
-    }
-
-if (path === "/api/generation-status") {
-      const taskId = body.requestId;
-
-      if (
-        typeof taskId !== "string" ||
-        !/^task_[A-Za-z0-9_-]{5,200}$/.test(taskId)
-      ) {
-        return json({ error: "Некорректный номер задания" }, 400);
-      }
-
-      const statusResponse = await fetch(
-        `https://mixmedia.tech/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
-        { headers }
-      );
-
-      const statusData = await statusResponse.json();
-      const task = statusData.data;
-
-      if (!statusResponse.ok || !task) {
-        return json({
-          error: statusData.msg || "Не удалось проверить статус задания"
-        }, statusResponse.status || 502);
-      }
-
-      if (task.state === "fail") {
-        return json({
-          status: "FAILED",
-          error: task.failMsg || "Генерация не удалась"
-        });
-      }
-
-      if (task.state === "success") {
-        let result = task.resultJson;
-
-        if (typeof result === "string") {
-          try {
-            result = JSON.parse(result);
-          } catch {
-            result = {};
-          }
-        }
-
-        const videoUrl =
-          result?.videos?.[0]?.url ||
-          result?.resultUrls?.[0];
-
-        if (!videoUrl) {
-          return json({
-            status: "FAILED",
-            error: "MixMedia завершил задачу, но не вернул ссылку на видео"
-          });
-        }
-
-        return json({
-          status: "COMPLETED",
-          videoUrl
-        });
-      }
-
-      return json({
-        status: task.state === "waiting" || task.state === "queuing"
-          ? "IN_QUEUE"
-          : "IN_PROGRESS"
-      });
-    }
-
-    return json({ error: "Неизвестный запрос" }, 404);
-
-  } catch (error) {
-    return json({
-      error: error?.message || "Внутренняя ошибка сервера"
-    }, 500);
+    body = await request.json();
+  } catch {
+    return json({ error: "Неверный формат данных" }, 400, origin);
   }
+
+  const email = String(body.email || "").trim();
+  const message = String(body.message || "").trim();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !message || message.length > 5000) {
+    return json({ error: "Проверьте email и текст сообщения" }, 400, origin);
+  }
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      from: "TrendVideo AI <onboarding@resend.dev>",
+      to: ["trendvideo.support@gmail.com"],
+      reply_to: email,
+      subject: "Сообщение поддержки TrendVideo AI",
+      text: message
+    })
+  });
+
+  if (!response.ok) return json({ error: "Не удалось отправить сообщение" }, 502, origin);
+  return json({ success: true }, 200, origin);
 }
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    if (path === "/api/health") {
-      if (!env.DB) {
-        return json({ ok: false, error: "База данных не подключена" }, 503);
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": getOrigin(request),
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type"
+        }
+      });
+    }
+
+    try {
+      if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
+      if (path === "/api/create-order" || path === "/api/order") {
+        return path === "/api/order"
+          ? getOrder(request, env)
+          : createOrder(request, env);
       }
+      if (path === "/api/robokassa-result") return robokassaResult(request, env);
+      if (path === "/api/start-generation") return startGeneration(request, env);
+      if (path === "/api/generation-status") return generationStatus(request, env);
+      if (path === "/api/support") return sendSupportMessage(request, env);
 
-      try {
-        await env.DB.prepare("SELECT 1").first();
-        return json({ ok: true });
-      } catch {
-        return json({ ok: false, error: "Ошибка базы данных" }, 503);
-      }
+      return env.ASSETS.fetch(request);
+    } catch (error) {
+      return json({
+        error: "Внутренняя ошибка сервера",
+        details: String(error)
+      }, 500, getOrigin(request));
     }
-
-    if (path === "/api/support") {
-      return sendSupportMessage(request, env);
-    }
-
-    if (path === "/api/order") {
-      return getOrder(request, env);
-    }
-
-    if (path === "/api/create-order") {
-      return createOrder(request, env);
-    }
-
-    if (
-      path === "/api/start-generation" ||
-      path === "/api/generation-status"
-    ) {
-      return handleRequest(request, env, path);
-    }
-
-    return env.ASSETS.fetch(request);
   }
 };
