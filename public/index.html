@@ -965,7 +965,6 @@ function updateGenerateButton() {
     } else {
       ready = Boolean(selectedFile);
     }
-
   } else if (activeMode === 'custom') {
     const firstPhoto = document.getElementById('customPhoto1');
     const description = document.getElementById('customDescription');
@@ -975,7 +974,6 @@ function updateGenerateButton() {
       firstPhoto.files[0] &&
       description.value.trim()
     );
-
   } else if (activeMode === 'animate') {
     const animatePhoto = document.getElementById('animatePhoto');
 
@@ -984,14 +982,17 @@ function updateGenerateButton() {
       animatePhoto.files[0]
     );
   }
-
   const consent = document.getElementById('consent');
-generate.disabled = !ready || busy || !consent?.checked;
+const customerEmail = document.getElementById('customerEmail');
+const validEmail = customerEmail && customerEmail.checkValidity() && customerEmail.value.trim();
+generate.disabled = !ready || busy || !consent?.checked || !validEmail;
 }
  const consentCheckbox = document.getElementById('consent');
 if (consentCheckbox) {
   consentCheckbox.addEventListener('change', updateGenerateButton);
 }
+  const customerEmail = document.getElementById('customerEmail');
+customerEmail.addEventListener('input', updateGenerateButton);
   function setupLocalPhotoPreview(inputId) {
   const input = document.getElementById(inputId);
   if (!input) return;
