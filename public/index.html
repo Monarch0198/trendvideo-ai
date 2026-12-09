@@ -747,7 +747,34 @@ footer {
       Как оживить фотографию?
     </label>
   
-<select id="animationType">
+<div class="animation-dropdown" id="animationDropdown">
+  <button type="button" class="animation-dropdown-button" id="animationDropdownButton">
+    <span id="animationDropdownLabel">Улыбка</span>
+    <span>⌄</span>
+  </button>
+
+  <div class="animation-dropdown-list" id="animationDropdownList">
+    <button type="button" class="animation-dropdown-option selected" data-value="smile">Улыбка</button>
+    <button type="button" class="animation-dropdown-option" data-value="blink">Моргание и движение глаз</button>
+    <button type="button" class="animation-dropdown-option" data-value="turn">Поворот головы</button>
+    <button type="button" class="animation-dropdown-option" data-value="hair">Ветер в волосах</button>
+    <button type="button" class="animation-dropdown-option" data-value="camera">Движение камеры</button>
+    <button type="button" class="animation-dropdown-option" data-value="laugh">Смех</button>
+    <button type="button" class="animation-dropdown-option" data-value="wink">Подмигнуть</button>
+    <button type="button" class="animation-dropdown-option" data-value="kiss">Воздушный поцелуй</button>
+    <button type="button" class="animation-dropdown-option" data-value="wave">Помахать рукой</button>
+    <button type="button" class="animation-dropdown-option" data-value="dance">Танец</button>
+    <button type="button" class="animation-dropdown-option" data-value="surprise">Удивление</button>
+    <button type="button" class="animation-dropdown-option" data-value="heart">Показать сердечко руками</button>
+    <button type="button" class="animation-dropdown-option" data-value="greeting">Послать воздушный привет</button>
+    <button type="button" class="animation-dropdown-option" data-value="lookback">Оглянуться через плечо</button>
+    <button type="button" class="animation-dropdown-option" data-value="fixhair">Поправить волосы</button>
+    <button type="button" class="animation-dropdown-option" data-value="step">Сделать шаг вперёд</button>
+    <button type="button" class="animation-dropdown-option" data-value="thumbsup">Поднять большой палец</button>
+  </div>
+</div>
+
+<select id="animationType" aria-hidden="true" tabindex="-1" style="position:absolute;opacity:0;pointer-events:none;width:1px;height:1px;">
   <option value="smile">Улыбка</option>
   <option value="blink">Моргание и движение глаз</option>
   <option value="turn">Поворот головы</option>
