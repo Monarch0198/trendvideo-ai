@@ -808,7 +808,19 @@ footer {
     </span>
   </label>
 </div>
-<button type="button" id="generate" disabled>
+<div style="margin-top:16px">
+  <label class="label" for="customerEmail">Твоя электронная почта</label>
+  <input
+    id="customerEmail"
+    type="email"
+    autocomplete="email"
+    maxlength="254"
+    placeholder="example@mail.com"
+    required
+  >
+  <p class="note">На эту почту придёт подтверждение заказа.</p>
+</div>
+  <button type="button" id="generate" disabled>
   Создать видео
 </button>
   <div class="status" id="status" role="status" aria-live="polite"></div>
