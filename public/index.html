@@ -1550,7 +1550,17 @@ generate.addEventListener('click', async () => {
   const quality = qualityBox.value;
 
   let imageFiles = [];
-  let prompt = '';
+  let prompt = [
+  'IDENTITY PRESERVATION IS THE HIGHEST PRIORITY.',
+  'Use the uploaded reference photo as the exact identity source.',
+  'Preserve the exact same person throughout every frame.',
+  'Do not change facial identity, face shape, eyes, nose, lips, jawline, skin tone, age or distinctive facial features.',
+  'Do not beautify, redesign, replace or reinterpret the face.',
+  'Keep the original hairstyle and recognizable appearance.',
+  'Facial identity must remain consistent during all movements, expressions, camera angles and scene transitions.',
+  'Only animate the requested action. Never generate a different person.',
+  'If a requested movement risks changing the face, reduce the movement and prioritize identity preservation.'
+].join('\n\n');
 
   if (mode === 'custom') {
     const firstPhoto = document.getElementById('customPhoto1').files[0];
