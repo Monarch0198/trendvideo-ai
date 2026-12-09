@@ -1156,6 +1156,45 @@ customerEmail.addEventListener('input', updateGenerateButton);
   setupLocalPhotoPreview('customPhoto1');
 setupLocalPhotoPreview('customPhoto2');
 setupLocalPhotoPreview('animatePhoto');
+const animationDropdown = document.getElementById('animationDropdown');
+const animationDropdownButton = document.getElementById('animationDropdownButton');
+const animationDropdownLabel = document.getElementById('animationDropdownLabel');
+const animationDropdownList = document.getElementById('animationDropdownList');
+const animationTypeSelect = document.getElementById('animationType');
+
+animationDropdownButton.addEventListener('click', () => {
+  const isOpen = animationDropdown.classList.toggle('open');
+  animationDropdownButton.setAttribute('aria-expanded', String(isOpen));
+});
+
+animationDropdownList.querySelectorAll('.animation-dropdown-option').forEach((option) => {
+  option.addEventListener('click', () => {
+    const value = option.dataset.value;
+    const matchingOption = Array.from(animationTypeSelect.options).find((item) => item.value === value);
+
+    if (!matchingOption) return;
+
+    animationTypeSelect.value = value;
+    animationDropdownLabel.textContent = matchingOption.textContent;
+
+    animationDropdownList.querySelectorAll('.animation-dropdown-option').forEach((item) => {
+      item.classList.remove('selected');
+    });
+
+    option.classList.add('selected');
+    animationDropdown.classList.remove('open');
+    animationDropdownButton.setAttribute('aria-expanded', 'false');
+
+    animationTypeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+});
+
+document.addEventListener('click', (event) => {
+  if (!animationDropdown.contains(event.target)) {
+    animationDropdown.classList.remove('open');
+    animationDropdownButton.setAttribute('aria-expanded', 'false');
+  }
+});
 document.getElementById('customDescription').addEventListener('input', updateGenerateButton);
 const customIdeaBtn = document.getElementById('customIdeaBtn');
 const animatePhotoBtn = document.getElementById('animatePhotoBtn');
