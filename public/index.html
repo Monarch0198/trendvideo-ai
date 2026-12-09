@@ -1573,7 +1573,8 @@ generate.addEventListener('click', async () => {
       .filter(Boolean)
       .join('\n\n');
 
-  } else if (mode === 'animate') {
+  
+} else if (mode === 'animate') {
     const animateFile = document.getElementById('animatePhoto').files[0];
 
     if (!animateFile) {
@@ -1583,14 +1584,54 @@ generate.addEventListener('click', async () => {
 
     imageFiles = [animateFile];
 
-    const animationType = document.getElementById('animationType')?.value || '';
+    const animationType = document.getElementById('animationType')?.value || 'smile';
     const description = promptBox.value.trim();
 
+    const animationPrompts = {
+      smile: 'The person slowly develops a natural warm smile. Subtle facial expression, realistic movement, preserve exact identity.',
+      
+      blink: 'The person naturally blinks and makes subtle realistic eye movements. Preserve exact facial identity and appearance.',
+      
+      turn: 'The person slowly turns their head to the side and then gently looks back at the camera. Natural human movement.',
+      
+      hair: 'A gentle natural breeze moves the person’s hair. The person remains in place with subtle realistic movements.',
+      
+      camera: 'The person remains natural and still while the camera slowly moves closer, creating a smooth cinematic close-up.',
+      
+      laugh: 'The person begins smiling and then laughs naturally, with realistic facial expressions and subtle body movement.',
+      
+      wink: 'The person gives a playful natural wink to the camera and smiles. Preserve the original face.',
+      
+      kiss: 'The person gently blows a kiss toward the camera with a natural hand gesture and warm expression.',
+      
+      wave: 'The person raises one hand and gives a friendly natural wave toward the camera.',
+      
+      dance: 'The person performs a short joyful dance with coordinated natural arm and body movements. Keep the original identity and clothing.',
+      
+      surprise: 'The person reacts with genuine surprise, raises their eyebrows, opens their eyes and then smiles naturally.',
+      
+      heart: 'The person raises both hands and forms a heart shape with their fingers in front of their chest.',
+      
+      greeting: 'The person makes a warm friendly greeting gesture toward the camera, smiling and moving one hand naturally.',
+      
+      lookback: 'The person slowly turns their body slightly and looks back over their shoulder toward the camera.',
+      
+      fixhair: 'The person gently raises one hand and naturally adjusts their hair, then smiles at the camera.',
+      
+      step: 'The person takes one natural step forward toward the camera while maintaining their original appearance.',
+      
+      thumbsup: 'The person raises one hand and gives a clear thumbs-up gesture toward the camera with a friendly smile.'
+    };
+
+    const animationPrompt = animationPrompts[animationType] || animationPrompts.smile;
+
     prompt = [
-      'Animate the uploaded photo naturally.',
-      animationType ? `Animation type: ${animationType}` : '',
+      'Create a realistic image-to-video animation using the uploaded photograph as the exact visual reference.',
+      animationPrompt,
+      'Preserve the person’s exact facial identity, age appearance, hairstyle, clothing and recognizable features. Natural human anatomy, smooth realistic motion, no face distortion, no extra limbs, no scene changes unless required by the selected action.',
       description
     ].filter(Boolean).join('\n\n');
+
 } else {
     const activeTrend = document.querySelector('.trend.active');
     const trendTitle = activeTrend?.querySelector('b')?.textContent || '';
