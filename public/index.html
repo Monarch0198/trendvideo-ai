@@ -1696,7 +1696,8 @@ try {
       ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
       : userDescription;
   }
-    if (!prompt) {
+   prompt = [prompt, identityProtectionPrompt].filter(Boolean).join('\n\n'); 
+  if (!prompt) {
     alert('Добавь описание видео.');
     promptBox.focus();
     return;
