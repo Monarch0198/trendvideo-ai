@@ -190,6 +190,93 @@ async function createOrder(request, env) {
   }, 200, origin);
 }
 
+async function createTestOrder(request, env) {
+  const origin = getOrigin(request);
+
+  if (!validOrigin(request)) {
+    return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  }
+
+  if (request.method !== "POST") {
+    return json({ error: "Метод не поддерживается" }, 405, origin);
+  }
+
+  if (!env.DB || !env.TRENDVIDEO_ACCESS_CODE) {
+    return json({ error: "Тестовый режим не настроен" }, 503, origin);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Неверный формат данных" }, 400, origin);
+  }
+
+  if (!safeEqual(String(body.accessCode || ""), env.TRENDVIDEO_ACCESS_CODE)) {
+    return json({ error: "Неверный тестовый код" }, 403, origin);
+  }
+
+  const email = String(body.email || "").trim().toLowerCase();
+  const mode = String(body.mode || "standard");
+  const duration = Number(body.duration);
+  const resolution = String(body.resolution || "");
+  const prompt = String(body.prompt || "").trim();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return json({ error: "Укажите правильный email" }, 400, origin);
+  }
+
+  if (!PRICES[mode] ||
+      !ALLOWED_DURATIONS.has(duration) ||
+      !ALLOWED_RESOLUTIONS.has(resolution) ||
+      !prompt || prompt.length > 5000) {
+    return json({ error: "Проверьте параметры заказа" }, 400, origin);
+  }
+
+  const price = PRICES[mode][`${duration}-${resolution}`];
+  if (!price) {
+    return json({ error: "Не удалось рассчитать стоимость" }, 400, origin);
+  }
+
+  const orderId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const accessToken = makeToken();
+
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO users (id, email, created_at) VALUES (?, ?, datetime('now'))"
+      ).bind(userId, email),
+
+      env.DB.prepare(`
+        INSERT INTO orders
+        (id, user_id, amount_kopecks, status, created_at, updated_at,
+         email, video_mode, duration, resolution, prompt, payment_provider)
+        VALUES (?, ?, ?, 'paid', datetime('now'), datetime('now'),
+                ?, ?, ?, ?, ?, 'test')
+      `).bind(
+        orderId, userId, price * 100,
+        email, mode, duration, resolution, prompt
+      ),
+
+      env.DB.prepare(`
+        INSERT INTO order_access_tokens
+        (id, order_id, token_hash, expires_at, created_at)
+        VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
+      `).bind(crypto.randomUUID(), orderId, hash(accessToken))
+    ]);
+  } catch {
+    return json({ error: "Не удалось создать тестовый заказ" }, 500, origin);
+  }
+
+  return json({
+    orderId,
+    accessToken,
+    amountRubles: price,
+    status: "paid",
+    test: true
+  }, 200, origin);
+}
 async function getOrder(request, env) {
   const origin = getOrigin(request);
   const url = new URL(request.url);
