@@ -80,12 +80,31 @@ function makeToken() {
   return crypto.randomUUID() + crypto.randomUUID();
 }
 
+
 async function createOrder(request, env) {
   const origin = getOrigin(request);
 
-  if (!validOrigin(request)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
-  if (request.method !== "POST") return json({ error: "Метод не поддерживается" }, 405, origin);
-  if (!env.DB) return json({ error: "База данных не подключена" }, 500, origin);
+  if (!validOrigin(request)) {
+    return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  }
+
+  if (request.method !== "POST") {
+    return json({ error: "Метод не поддерживается" }, 405, origin);
+  }
+
+  if (!env.DB) {
+    return json({ error: "База данных не подключена" }, 500, origin);
+  }
+
+  const login = env.ROBOKASSA_MERCHANT_LOGIN;
+  const password1 = env.ROBOKASSA_TEST_PASSWORD_1;
+  const password2 = env.ROBOKASSA_TEST_PASSWORD_2;
+
+  if (!login || !password1 || !password2) {
+    return json({
+      error: "Тестовая оплата Robokassa не настроена"
+    }, 503, origin);
+  }
 
   let body;
   try {
@@ -104,50 +123,33 @@ async function createOrder(request, env) {
     return json({ error: "Укажите правильный email" }, 400, origin);
   }
 
-  if (!PRICES[mode]) return json({ error: "Неизвестный режим видео" }, 400, origin);
-  if (!ALLOWED_DURATIONS.has(duration)) return json({ error: "Неверная длительность" }, 400, origin);
-  if (!ALLOWED_RESOLUTIONS.has(resolution)) return json({ error: "Неверное качество" }, 400, origin);
-  if (prompt.length > 5000) return json({ error: "Слишком длинное описание" }, 400, origin);
+  if (!PRICES[mode]) {
+    return json({ error: "Неизвестный режим видео" }, 400, origin);
+  }
+
+  if (!ALLOWED_DURATIONS.has(duration)) {
+    return json({ error: "Неверная длительность" }, 400, origin);
+  }
+
+  if (!ALLOWED_RESOLUTIONS.has(resolution)) {
+    return json({ error: "Неверное качество" }, 400, origin);
+  }
+
+  if (prompt.length > 5000) {
+    return json({ error: "Слишком длинное описание" }, 400, origin);
+  }
 
   const price = PRICES[mode][`${duration}-${resolution}`];
-  if (!price) return json({ error: "Не удалось рассчитать стоимость" }, 400, origin);
+
+  if (!price) {
+    return json({ error: "Не удалось рассчитать стоимость" }, 400, origin);
+  }
 
   const orderId = crypto.randomUUID();
   const userId = crypto.randomUUID();
   const accessToken = makeToken();
   const tokenHash = hash(accessToken);
   const amountKopecks = price * 100;
-
-  try {
-    await env.DB.batch([
-      env.DB.prepare(
-        "INSERT INTO users (id, email, created_at) VALUES (?, ?, datetime('now'))"
-      ).bind(userId, email),
-
-      env.DB.prepare(`
-        INSERT INTO orders
-        (id, user_id, amount_kopecks, status, created_at, updated_at,
-         email, video_mode, duration, resolution, prompt, payment_provider)
-        VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
-                ?, ?, ?, ?, ?, 'robokassa')
-      `).bind(orderId, userId, amountKopecks, email, mode, duration, resolution, prompt),
-
-      env.DB.prepare(`
-        INSERT INTO order_access_tokens
-        (id, order_id, token_hash, expires_at, created_at)
-        VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
-      `).bind(crypto.randomUUID(), orderId, tokenHash)
-    ]);
-  } catch (error) {
-    return json({ error: "Не удалось создать заказ", details: String(error) }, 500, origin);
-  }
-
-  const login = env.ROBOKASSA_MERCHANT_LOGIN;
-  const password1 = env.ROBOKASSA_PASSWORD_1;
-
-  if (!login || !password1) {
-    return json({ error: "Платёжная система пока не настроена" }, 503, origin);
-  }
 
   let invoiceId = randomInt(100000000, 999999999);
   let attempts = 0;
@@ -158,13 +160,18 @@ async function createOrder(request, env) {
     ).bind(String(invoiceId)).first();
 
     if (!exists) break;
+
     invoiceId = randomInt(100000000, 999999999);
     attempts++;
   }
 
-  const amount = (price).toFixed(2);
-  const signature = md5(`${login}:${amount}:${invoiceId}:${password1}`);
-  const description = encodeURIComponent("Заказ TrendVideo AI " + invoiceId);
+  const amount = price.toFixed(2);
+  const signature = md5(
+    `${login}:${amount}:${invoiceId}:${password1}`
+  );
+  const description = encodeURIComponent(
+    "Тестовый заказ TrendVideo AI " + invoiceId
+  );
 
   const paymentUrl =
     "https://auth.robokassa.ru/Merchant/Index.aspx" +
@@ -174,11 +181,50 @@ async function createOrder(request, env) {
     `&Description=${description}` +
     `&SignatureValue=${signature}` +
     `&Email=${encodeURIComponent(email)}` +
+    "&IsTest=1" +
     "&Culture=ru";
 
-  await env.DB.prepare(
-    "UPDATE orders SET provider_payment_id = ?, updated_at = datetime('now') WHERE id = ?"
-  ).bind(String(invoiceId), orderId).run();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO users (id, email, created_at) VALUES (?, ?, datetime('now'))"
+      ).bind(userId, email),
+
+      env.DB.prepare(`
+        INSERT INTO orders
+        (id, user_id, amount_kopecks, status, created_at, updated_at,
+         email, video_mode, duration, resolution, prompt,
+         payment_provider, provider_payment_id)
+        VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
+                ?, ?, ?, ?, ?, 'robokassa_test', ?)
+      `).bind(
+        orderId,
+        userId,
+        amountKopecks,
+        email,
+        mode,
+        duration,
+        resolution,
+        prompt,
+        String(invoiceId)
+      ),
+
+      env.DB.prepare(`
+        INSERT INTO order_access_tokens
+        (id, order_id, token_hash, expires_at, created_at)
+        VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
+      `).bind(
+        crypto.randomUUID(),
+        orderId,
+        tokenHash
+      )
+    ]);
+  } catch (error) {
+    return json({
+      error: "Не удалось создать заказ",
+      details: String(error)
+    }, 500, origin);
+  }
 
   return json({
     orderId,
@@ -186,7 +232,8 @@ async function createOrder(request, env) {
     amountRubles: price,
     amountKopecks,
     paymentUrl,
-    status: "created"
+    status: "created",
+    test: true
   }, 200, origin);
 }
 
