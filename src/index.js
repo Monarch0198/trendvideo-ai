@@ -470,8 +470,11 @@ async function startGeneration(request, env) {
     return json({ error: "Сначала необходимо оплатить заказ" }, 402, origin);
   }
 
-   // ТЕСТОВЫЙ РЕЖИМ: проверяем данные, но не запускаем MixMedia
-  if (order.payment_provider === "test") {
+     if (order.payment_provider === "test") {
+    return json({
+      error: "Тестовые заказы не запускают генерацию. Используйте проверочный режим."
+    }, 403, origin);
+     }
     return json({
       success: true,
       test: true,
