@@ -626,6 +626,7 @@ export default {
           ? getOrder(request, env)
           : createOrder(request, env);
       }
+      if (path === "/api/test-order") return createTestOrder(request, env);
       if (path === "/api/robokassa-result") return robokassaResult(request, env);
       if (path === "/api/start-generation") return startGeneration(request, env);
       if (path === "/api/generation-status") return generationStatus(request, env);
