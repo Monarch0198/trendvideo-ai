@@ -557,8 +557,10 @@ async function startGeneration(request, env) {
   if (!order) {
     return json({ error: "Заказ не найден" }, 404, origin);
   }
-
-  if (order.payment_provider === "test") {
+ if (
+  order.payment_provider === "test" ||
+  order.payment_provider === "robokassa_test"
+) {
     return json({
       error: "Тестовые заказы не запускают платную генерацию"
     }, 403, origin);
