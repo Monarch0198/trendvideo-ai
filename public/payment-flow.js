@@ -2,6 +2,24 @@
   'use strict';
 
   const STORAGE_KEY = 'trendvideo_pending_payment';
+  const statusBox = document.getElementById('status');
+
+  function showMessage(message, isError = false) {
+    if (!statusBox) return;
+
+    statusBox.style.display = 'block';
+    statusBox.style.borderColor = isError ? '#8a4545' : '#65533b';
+    statusBox.style.background = isError ? '#351f25' : '#30291e';
+    statusBox.style.color = isError ? '#ffd1d1' : '#ffe4b2';
+    statusBox.textContent = message;
+    statusBox.scrollIntoView({
+      behavior: 'smooth',
+      block: 'nearest'
+    });
+  }
+
+  const wait = ms =>
+    new Promise(resolve => setTimeout(resolve, ms));
 
   async function checkPaymentReturn() {
     const saved = sessionStorage.getItem(STORAGE_KEY);
@@ -19,48 +37,55 @@
 
     if (!order.orderId || !order.accessToken) return;
 
-    const statusBox = document.getElementById('status');
+    showMessage('Проверяем статус тестовой оплаты...');
 
-    try {
-      const response = await fetch(
-        `/api/order?id=${encodeURIComponent(order.orderId)}&token=${encodeURIComponent(order.accessToken)}`
-      );
+    for (let attempt = 1; attempt <= 20; attempt++) {
+      try {
+        const response = await fetch(
+          `/api/order?id=${encodeURIComponent(order.orderId)}&token=${encodeURIComponent(order.accessToken)}`
+        );
 
-      const data = await response.json();
+        const data = await response.json();
 
-      if (!response.ok) {
-        throw new Error(data.error || 'Не удалось проверить заказ.');
-      }
-
-      if (data.status === 'paid') {
-        if (statusBox) {
-          statusBox.textContent =
-            'Тестовая оплата подтверждена! Заказ принят. Генерация видео пока отключена.';
+        if (!response.ok) {
+          throw new Error(data.error || 'Ошибка проверки заказа');
         }
-        sessionStorage.removeItem(STORAGE_KEY);
+
+        if (data.status === 'paid') {
+          showMessage(
+            'Тестовая оплата подтверждена! Заказ принят. Генерация видео пока отключена.'
+          );
+
+          sessionStorage.removeItem(STORAGE_KEY);
+          return;
+        }
+
+        if (data.status !== 'created') {
+          showMessage(`Текущий статус заказа: ${data.status}.`);
+          return;
+        }
+
+        showMessage(
+          `Ожидаем подтверждение Робокассы... Проверка ${attempt} из 20.`
+        );
+
+      } catch (error) {
+        console.error('Ошибка проверки оплаты:', error);
+        showMessage(
+          'Не удалось проверить статус заказа. Попробуй обновить страницу.',
+          true
+        );
         return;
       }
 
-      if (data.status === 'created') {
-        if (statusBox) {
-          statusBox.textContent =
-            'Платёж пока не подтверждён. Если ты уже оплатил, подожди немного и обнови страницу.';
-        }
-        return;
-      }
-
-      if (statusBox) {
-        statusBox.textContent =
-          `Статус заказа: ${data.status}.`;
-      }
-    } catch (error) {
-      console.error('Ошибка проверки оплаты:', error);
-
-      if (statusBox) {
-        statusBox.textContent =
-          'Не удалось проверить оплату. Обнови страницу немного позже.';
+      if (attempt < 20) {
+        await wait(3000);
       }
     }
+
+    showMessage(
+      'Робокасса пока не подтвердила оплату. Заказ сохранён. Обнови страницу позже, чтобы проверить статус.'
+    );
   }
 
   if (document.readyState === 'loading') {
