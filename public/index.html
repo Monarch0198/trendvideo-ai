@@ -1682,28 +1682,26 @@ if (data.status === 'IN_PROGRESS') {
     'Генерация длится дольше обычного. Попробуй проверить позже.'
   );
 }
-generate.addEventListener('click', async () => {
-  alert('Сайт пока в тестовом режиме. Оплата ещё не подключена, поэтому создание видео временно недоступно.');
-  return;
 
+generate.addEventListener('click', async () => {
   if (busy) return;
 
   const mode = activeMode;
-  const accessCode = accessCodeBox.value.trim();
   const seconds = Number(durationBox.value);
   const quality = qualityBox.value;
 
   let imageFiles = [];
-let prompt = '';
+  let prompt = '';
 
-const identityProtectionPrompt = [
-  'Preserve the exact identity and recognizable facial features of every person in the reference photo.',
-  'Never replace, swap, merge or distort a person’s face.',
-  'Allow requested changes to hairstyle, hair color, age appearance, makeup, clothing and overall style.',
-  'Even when making a person look younger or older, keep the same recognizable facial identity.',
-  'For multiple people, preserve each person’s own identity separately.',
-  'Keep facial identity consistent throughout all video frames and movements.'
-].join('\n\n');
+  const identityProtectionPrompt = [
+    'Preserve the exact identity and recognizable facial features of every person in the reference photo.',
+    'Never replace, swap, merge or distort a person’s face.',
+    'Allow requested changes to hairstyle, hair color, age appearance, makeup, clothing and overall style.',
+    'Even when making a person look younger or older, keep the same recognizable facial identity.',
+    'For multiple people, preserve each person’s own identity separately.',
+    'Keep facial identity consistent throughout all video frames and movements.'
+  ].join('\n\n');
+
   if (mode === 'custom') {
     const firstPhoto = document.getElementById('customPhoto1').files[0];
     const secondPhoto = document.getElementById('customPhoto2').files[0];
@@ -1725,8 +1723,7 @@ const identityProtectionPrompt = [
       .filter(Boolean)
       .join('\n\n');
 
-  
-} else if (mode === 'animate') {
+  } else if (mode === 'animate') {
     const animateFile = document.getElementById('animatePhoto').files[0];
 
     if (!animateFile) {
@@ -1741,37 +1738,21 @@ const identityProtectionPrompt = [
 
     const animationPrompts = {
       smile: 'The person slowly develops a natural warm smile. Subtle facial expression, realistic movement, preserve exact identity.',
-      
       blink: 'The person naturally blinks and makes subtle realistic eye movements. Preserve exact facial identity and appearance.',
-      
       turn: 'The person slowly turns their head to the side and then gently looks back at the camera. Natural human movement.',
-      
       hair: 'A gentle natural breeze moves the person’s hair. The person remains in place with subtle realistic movements.',
-      
       camera: 'The person remains natural and still while the camera slowly moves closer, creating a smooth cinematic close-up.',
-      
       laugh: 'The person begins smiling and then laughs naturally, with realistic facial expressions and subtle body movement.',
-      
       wink: 'The person gives a playful natural wink to the camera and smiles. Preserve the original face.',
-      
       kiss: 'The person gently blows a kiss toward the camera with a natural hand gesture and warm expression.',
-      
       wave: 'The person raises one hand and gives a friendly natural wave toward the camera.',
-      
       dance: 'The person performs a short joyful dance with coordinated natural arm and body movements. Keep the original identity and clothing.',
-      
       surprise: 'The person reacts with genuine surprise, raises their eyebrows, opens their eyes and then smiles naturally.',
-      
       heart: 'The person raises both hands and forms a heart shape with their fingers in front of their chest.',
-      
       greeting: 'The person makes a warm friendly greeting gesture toward the camera, smiling and moving one hand naturally.',
-      
       lookback: 'The person slowly turns their body slightly and looks back over their shoulder toward the camera.',
-      
       fixhair: 'The person gently raises one hand and naturally adjusts their hair, then smiles at the camera.',
-      
       step: 'The person takes one natural step forward toward the camera while maintaining their original appearance.',
-      
       thumbsup: 'The person raises one hand and gives a clear thumbs-up gesture toward the camera with a friendly smile.'
     };
 
@@ -1784,10 +1765,9 @@ const identityProtectionPrompt = [
       description
     ].filter(Boolean).join('\n\n');
 
-} else {
+  } else {
     const activeTrend = document.querySelector('.trend.active');
     const trendTitle = activeTrend?.querySelector('b')?.textContent || '';
-
     const userDescription = promptBox.value.trim();
 
     if (trendTitle.includes('Сюрприз из сена')) {
@@ -1806,75 +1786,69 @@ const identityProtectionPrompt = [
           { type: blob.type || 'image/png' }
         );
       }
-try {
-  const rumpelFile = rumpelPhoto.files?.[0] ||
-    await loadDefaultPhoto('rumpel-reference(1).png', 'rumpel.png');
 
-  const girlFile = secondPhoto.files?.[0] ||
-    await loadDefaultPhoto('girl-reference(1).png', 'girl.png');
+      try {
+        const rumpelFile = rumpelPhoto.files?.[0] ||
+          await loadDefaultPhoto('rumpel-reference(1).png', 'rumpel.png');
 
-  imageFiles = [rumpelFile, girlFile];
+        const girlFile = secondPhoto.files?.[0] ||
+          await loadDefaultPhoto('girl-reference(1).png', 'girl.png');
 
-} catch (error) {
-  console.error('Ошибка загрузки персонажей:', error);
-  alert('Не удалось загрузить стандартные фотографии персонажей. Обнови страницу и попробуй ещё раз.');
-  return;
-}
+        imageFiles = [rumpelFile, girlFile];
+
+      } catch (error) {
+        console.error('Ошибка загрузки персонажей:', error);
+        alert('Не удалось загрузить стандартные фотографии персонажей. Обнови страницу и попробуй ещё раз.');
+        return;
+      }
+
     } else {
       if (!selectedFile) {
         alert('Загрузи фотографию.');
         return;
       }
+
       imageFiles = [selectedFile];
+
       let secondFile = null;
+
       if (trendTitle.includes('Романтика')) {
         secondFile = romancePhoto.files[0];
       } else if (trendTitle.includes('Король или королева')) {
         secondFile = royalPhoto.files[0];
       }
+
       if (secondFile) {
         imageFiles.push(secondFile);
       }
     }
+
     prompt = selectedTrendPrompt
       ? `${selectedTrendPrompt}\n\nAdditional user instructions: ${userDescription}`
       : userDescription;
   }
-   prompt = [prompt, identityProtectionPrompt].filter(Boolean).join('\n\n'); 
-  if (!prompt) {
+
+  prompt = [prompt, identityProtectionPrompt]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (!prompt.trim()) {
     alert('Добавь описание видео.');
     promptBox.focus();
     return;
   }
 
-  if (!accessCode) {
-    alert('Введи защитный код доступа.');
-    accessCodeBox.focus();
+  if (imageFiles.length < 1 || imageFiles.length > 2) {
+    alert('Для проверки нужно загрузить одну или две фотографии.');
     return;
   }
-
-  const { price } = estimatePrice();
-  const modelName = mode === 'custom' || imageFiles.length > 1
-    ? 'Seedance 2.0 Fast'
-    : 'Seedance 1.0 Pro Fast';
-    const consent = window.confirm(
-    `ВНИМАНИЕ: это платная генерация через TrendVideo AI.\n\n` +
-    `Модель: ${modelName}\n` +
-    `Длительность: ${seconds} сек.\n` +
-    `Качество: ${quality}\n` +
-    `Фотографий: ${imageFiles.length}\n` +
-    `Примерная стоимость: ${price} ₽\n\n` +
-    `Продолжить и отправить фото на обработку?`
-  );
-
-  if (!consent) return;
 
   busy = true;
   updateGenerateButton();
   resultBox.style.display = 'none';
 
   try {
-    showStatus('Подготавливаю фотографии…');
+    showStatus('Подготавливаю фотографии для проверки…');
 
     const imageDataList = [];
 
@@ -1882,54 +1856,42 @@ try {
       imageDataList.push(await compressPhoto(file));
     }
 
-    showStatus('Отправляю задание на обработку…');
+    showStatus('Проверяю фотографии и параметры…');
 
-    const requestBody = {
-      accessCode,
-      mode,
-      prompt,
-      duration: seconds,
-      resolution: quality
-    };
-    if (mode === 'custom') {
-      requestBody.imageDataList = imageDataList;
-    } else {
-      requestBody.imageData = imageDataList[0];
+    const response = await fetch('/api/validate-generation', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        mode,
+        prompt,
+        duration: seconds,
+        resolution: quality,
+        images: imageDataList
+      })
+    });
 
-      if (imageDataList.length > 1) {
-        requestBody.secondImageData = imageDataList[1];
-      }
-    }
-        const submitted = await postFunction(
-      'start-generation',
-      requestBody
-    );
+    const submitted = await response.json();
 
-    if (!submitted.requestId) {
-      throw new Error('Сервер не вернул номер задания.');
+    if (!response.ok || !submitted.success) {
+      throw new Error(
+        submitted.error || 'Не удалось проверить данные.'
+      );
     }
 
-    showStatus('Задание принято. Ожидаем создание видео…');
-
-    const videoUrl = await waitForVideo(
-      submitted.requestId,
-      accessCode
+    showStatus(
+      'Проверка пройдена! Фотографии и параметры приняты. Видео пока не создавалось, оплата не списывалась.'
     );
-
-    videoResult.src = videoUrl;
-    downloadVideo.href = videoUrl;
-    downloadVideo.download = 'trendvideo-ai.mp4';
-
-    resultBox.style.display = 'block';
-
-    showStatus('Готово! Видео создано. Его можно посмотреть или скачать.');
-    resultBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   } catch (error) {
+    console.error('Ошибка проверки:', error);
+
     showStatus(
-      error.message || 'Не удалось создать видео. Попробуй позже.',
+      error.message || 'Не удалось проверить данные. Попробуй ещё раз.',
       true
     );
+
   } finally {
     busy = false;
     updateGenerateButton();
