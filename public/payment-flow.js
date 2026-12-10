@@ -19,7 +19,7 @@
 
     if (!order.orderId || !order.accessToken) return;
 
-    const statusBox = document.getElementById('status');
+    const statusBox = document.getElementById('statusBox');
 
     try {
       const response = await fetch(
