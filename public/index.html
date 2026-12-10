@@ -1858,32 +1858,53 @@ generate.addEventListener('click', async () => {
 
     showStatus('Проверяю фотографии и параметры…');
 
-    const response = await fetch('/api/validate-generation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        mode,
-        prompt,
-        duration: seconds,
-        resolution: quality,
-        images: imageDataList
-      })
-    });
+ 
+const email = document.getElementById('customerEmail').value.trim();
+const consent = document.getElementById('consent');
 
-    const submitted = await response.json();
+if (!email) {
+  throw new Error('Укажи электронную почту.');
+}
 
-    if (!response.ok || !submitted.success) {
-      throw new Error(
-        submitted.error || 'Не удалось проверить данные.'
-      );
-    }
+if (!consent || !consent.checked) {
+  throw new Error('Подтверди согласие с офертой и политикой конфиденциальности.');
+}
 
-    showStatus(
-      'Проверка пройдена! Фотографии и параметры приняты. Видео пока не создавалось, оплата не списывалась.'
-    );
+const response = await fetch('/api/create-order', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json'
+  },
+  body: JSON.stringify({
+    email,
+    mode,
+    prompt,
+    duration: seconds,
+    resolution: quality
+  })
+});
 
+const submitted = await response.json();
+
+if (!response.ok || !submitted.paymentUrl) {
+  throw new Error(
+    submitted.error || 'Не удалось создать заказ.'
+  );
+}
+
+sessionStorage.setItem(
+  'trendvideo_pending_payment',
+  JSON.stringify({
+    orderId: submitted.orderId,
+    accessToken: submitted.accessToken,
+    amountRubles: submitted.amountRubles
+  })
+);
+
+showStatus('Заказ создан. Переходим к тестовой оплате...');
+
+window.location.assign(submitted.paymentUrl);
+ 
   } catch (error) {
     console.error('Ошибка проверки:', error);
 
