@@ -402,6 +402,20 @@ async function startGeneration(request, env) {
     return json({ error: "Сначала необходимо оплатить заказ" }, 402, origin);
   }
 
+   // ТЕСТОВЫЙ РЕЖИМ: проверяем данные, но не запускаем MixMedia
+  if (order.payment_provider === "test") {
+    return json({
+      success: true,
+      test: true,
+      status: "validated",
+      message: "Тест пройден. Фотографии и параметры заказа приняты.",
+      orderId,
+      mode: order.video_mode,
+      duration: order.duration,
+      resolution: order.resolution,
+      imageCount: images.length
+    }, 200, origin);
+  } 
   const images = Array.isArray(body.images) ? body.images : [];
   if (images.length < 1 || images.length > 2) {
     return json({ error: "Загрузите одну или две фотографии" }, 400, origin);
