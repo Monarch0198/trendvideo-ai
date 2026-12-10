@@ -277,6 +277,74 @@ async function createTestOrder(request, env) {
     test: true
   }, 200, origin);
 }
+
+async function validateGeneration(request, env) {
+  const origin = getOrigin(request);
+
+  if (!validOrigin(request)) {
+    return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  }
+
+  if (request.method !== "POST") {
+    return json({ error: "Метод не поддерживается" }, 405, origin);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Неверный формат данных" }, 400, origin);
+  }
+
+  const mode = String(body.mode || "");
+  const duration = Number(body.duration);
+  const resolution = String(body.resolution || "");
+  const prompt = String(body.prompt || "").trim();
+  const images = Array.isArray(body.images) ? body.images : [];
+
+  if (!PRICES[mode]) {
+    return json({ error: "Неизвестный режим видео" }, 400, origin);
+  }
+
+  if (!ALLOWED_DURATIONS.has(duration)) {
+    return json({ error: "Неверная длительность" }, 400, origin);
+  }
+
+  if (!ALLOWED_RESOLUTIONS.has(resolution)) {
+    return json({ error: "Неверное качество" }, 400, origin);
+  }
+
+  if (!prompt || prompt.length > 5000) {
+    return json({ error: "Проверьте описание видео" }, 400, origin);
+  }
+
+  if (images.length < 1 || images.length > 2) {
+    return json({ error: "Нужно от одной до двух фотографий" }, 400, origin);
+  }
+
+  for (const image of images) {
+    if (
+      typeof image !== "string" ||
+      image.length > MAX_IMAGE_DATA_LENGTH ||
+      !/^data:image\/(jpeg|png|webp);base64,/i.test(image)
+    ) {
+      return json({ error: "Проверьте формат или размер фотографии" }, 400, origin);
+    }
+  }
+
+  return json({
+    success: true,
+    test: true,
+    status: "validated",
+    message: "Проверка пройдена. Платная генерация не запускалась.",
+    mode,
+    duration,
+    resolution,
+    imageCount: images.length,
+    promptLength: prompt.length
+  }, 200, origin);
+}
+
 async function getOrder(request, env) {
   const origin = getOrigin(request);
   const url = new URL(request.url);
