@@ -429,29 +429,56 @@ async function getOrder(request, env) {
 }
 
 async function robokassaResult(request, env) {
-  if (request.method !== "POST") return plain("Method Not Allowed", 405);
+  if (request.method !== "POST") {
+    return plain("Method Not Allowed", 405);
+  }
+
+  if (!env.DB) {
+    return plain("Database unavailable", 503);
+  }
 
   const form = await request.formData();
+
   const outSum = String(form.get("OutSum") || "");
   const invoiceId = String(form.get("InvId") || "");
   const signature = String(form.get("SignatureValue") || "");
 
-  if (!outSum || !invoiceId || !signature || !env.ROBOKASSA_PASSWORD_2) {
+  if (!outSum || !invoiceId || !signature) {
     return plain("Bad request", 400);
   }
 
-  const expected = md5(`${outSum}:${invoiceId}:${env.ROBOKASSA_PASSWORD_2}`);
-  if (!safeEqual(signature, expected)) return plain("Bad signature", 403);
-
   const order = await env.DB.prepare(`
-    SELECT id, amount_kopecks, status
-    FROM orders WHERE provider_payment_id = ?
+    SELECT id, amount_kopecks, status, payment_provider
+    FROM orders
+    WHERE provider_payment_id = ?
   `).bind(invoiceId).first();
 
-  if (!order) return plain("Order not found", 404);
+  if (!order) {
+    return plain("Order not found", 404);
+  }
+
+  const isTest = order.payment_provider === "robokassa_test";
+
+  const password2 = isTest
+    ? env.ROBOKASSA_TEST_PASSWORD_2
+    : env.ROBOKASSA_PASSWORD_2;
+
+  if (!password2) {
+    return plain("Payment password not configured", 503);
+  }
+
+  const expected = md5(`${outSum}:${invoiceId}:${password2}`);
+
+  if (!safeEqual(signature, expected)) {
+    return plain("Bad signature", 403);
+  }
 
   const paidKopecks = Math.round(Number(outSum) * 100);
-  if (!Number.isFinite(paidKopecks) || paidKopecks !== order.amount_kopecks) {
+
+  if (
+    !Number.isFinite(paidKopecks) ||
+    paidKopecks !== order.amount_kopecks
+  ) {
     return plain("Wrong amount", 400);
   }
 
@@ -466,8 +493,11 @@ async function robokassaResult(request, env) {
 
     await env.DB.prepare(`
       UPDATE orders
-      SET status = CASE WHEN status = 'created' THEN 'paid' ELSE status END,
-          updated_at = datetime('now')
+      SET status = CASE
+        WHEN status = 'created' THEN 'paid'
+        ELSE status
+      END,
+      updated_at = datetime('now')
       WHERE id = ?
     `).bind(order.id).run();
   } catch {
@@ -476,7 +506,6 @@ async function robokassaResult(request, env) {
 
   return plain(`OK${invoiceId}`);
 }
-
 
 async function startGeneration(request, env) {
   const origin = getOrigin(request);
