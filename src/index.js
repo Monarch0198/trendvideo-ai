@@ -184,41 +184,50 @@ async function createOrder(request, env) {
     "&Culture=ru";
 
   try {
-    await env.DB.batch([
-      env.DB.prepare(
-        "INSERT INTO users (id, email, created_at) VALUES (?, ?, datetime('now'))"
-      ).bind(userId, email),
+  const userResult = await env.DB.prepare(`
+  INSERT INTO users (id, email, created_at)
+  VALUES (?, ?, datetime('now'))
+  ON CONFLICT(email) DO UPDATE SET email = excluded.email
+  RETURNING id
+`).bind(crypto.randomUUID(), email).first();
 
-      env.DB.prepare(`
-        INSERT INTO orders
-        (id, user_id, amount_kopecks, status, created_at, updated_at,
-         email, video_mode, duration, resolution, prompt,
-         payment_provider, provider_payment_id)
-        VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
-                ?, ?, ?, ?, ?, 'robokassa_test', ?)
-      `).bind(
-        orderId,
-        userId,
-        amountKopecks,
-        email,
-        mode,
-        duration,
-        resolution,
-        prompt,
-        String(invoiceId)
-      ),
+if (!userResult || !userResult.id) {
+  throw new Error('Не удалось найти или создать пользователя');
+}
 
-      env.DB.prepare(`
-        INSERT INTO order_access_tokens
-        (id, order_id, token_hash, expires_at, created_at)
-        VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
-      `).bind(
-        crypto.randomUUID(),
-        orderId,
-        tokenHash
-      )
-    ]);
-  } catch (error) {
+const userId = userResult.id;
+
+await env.DB.batch([
+  env.DB.prepare(`
+    INSERT INTO orders
+    (id, user_id, amount_kopecks, status, created_at, updated_at,
+     email, video_mode, duration, resolution, prompt,
+     payment_provider, provider_payment_id)
+    VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
+            ?, ?, ?, ?, ?, 'robokassa_test', ?)
+  `).bind(
+    orderId,
+    userId,
+    amountKopecks,
+    email,
+    mode,
+    duration,
+    resolution,
+    prompt,
+    String(invoiceId)
+  ),
+
+  env.DB.prepare(`
+    INSERT INTO order_access_tokens
+    (id, order_id, token_hash, expires_at, created_at)
+    VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
+  `).bind(
+    crypto.randomUUID(),
+    orderId,
+    tokenHash
+  )
+]);
+      } catch (error) {
     return json({
       error: "Не удалось создать заказ",
       details: String(error)
