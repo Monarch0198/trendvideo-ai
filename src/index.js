@@ -146,7 +146,6 @@ async function createOrder(request, env) {
   }
 
   const orderId = crypto.randomUUID();
-  const userId = crypto.randomUUID();
   const accessToken = makeToken();
   const tokenHash = hash(accessToken);
   const amountKopecks = price * 100;
