@@ -1887,9 +1887,12 @@ const response = await fetch('/api/create-order', {
 const submitted = await response.json();
 
 if (!response.ok || !submitted.paymentUrl) {
-  throw new Error(
-    submitted.error || 'Не удалось создать заказ.'
-  );
+  const reason = submitted.details
+    ? `${submitted.error || 'Ошибка создания заказа'}: ${submitted.details}`
+    : submitted.error || 'Не удалось создать заказ';
+
+  throw new Error(reason);
+}
 }
 
 sessionStorage.setItem(
