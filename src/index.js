@@ -184,12 +184,15 @@ async function createOrder(request, env) {
     "&Culture=ru";
 
   try {
-  const userResult = await env.DB.prepare(`
+  await env.DB.prepare(`
   INSERT INTO users (id, email, created_at)
   VALUES (?, ?, datetime('now'))
-  ON CONFLICT(email) DO UPDATE SET email = excluded.email
-  RETURNING id
-`).bind(crypto.randomUUID(), email).first();
+  ON CONFLICT DO NOTHING
+`).bind(crypto.randomUUID(), email).run();
+
+const userResult = await env.DB.prepare(
+  "SELECT id FROM users WHERE email = ?"
+).bind(email).first();
 
 if (!userResult || !userResult.id) {
   throw new Error('Не удалось найти или создать пользователя');
