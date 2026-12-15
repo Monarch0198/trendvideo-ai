@@ -42,7 +42,8 @@
     for (let attempt = 1; attempt <= 20; attempt++) {
       try {
         const response = await fetch(
-          `/api/order?id=${encodeURIComponent(order.orderId)}&token=${encodeURIComponent(order.accessToken)}`
+          `/api/order?id=${encodeURIComponent(order.orderId)}`,
+          { headers: { Authorization: `Bearer ${order.accessToken}` } }
         );
 
         const data = await response.json();
@@ -57,6 +58,13 @@
           );
 
           sessionStorage.removeItem(STORAGE_KEY);
+          return;
+        }
+
+        if (data.status === 'generating' && !data.requestId) {
+          showMessage(
+            'Запуск видео ещё не подтверждён. Не оформляй новый заказ. Если статус не изменится, обратись в поддержку.'
+          );
           return;
         }
 

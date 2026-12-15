@@ -54,7 +54,7 @@ function json(data, status = 200, origin = "*") {
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type"
+      "Access-Control-Allow-Headers": "Content-Type, Authorization"
     }
   });
 }
@@ -244,10 +244,9 @@ await env.DB.batch([
     tokenHash
   )
 ]);
-      } catch (error) {
+  } catch {
     return json({
-      error: "Не удалось создать заказ",
-      details: String(error)
+      error: "Не удалось создать заказ"
     }, 500, origin);
   }
 
@@ -421,7 +420,12 @@ async function getOrder(request, env) {
   const origin = getOrigin(request);
   const url = new URL(request.url);
   const id = url.searchParams.get("id");
-  const token = url.searchParams.get("token");
+  // Older cached clients used a query parameter. New requests keep the
+  // order credential out of URLs and access logs.
+  const authorization = request.headers.get("Authorization");
+  const token = authorization
+    ? /^Bearer (\S+)$/i.exec(authorization)?.[1]
+    : url.searchParams.get("token");
 
   if (!id || !token) return json({ error: "Не указан заказ или ключ доступа" }, 400, origin);
 
@@ -532,6 +536,30 @@ async function robokassaResult(request, env) {
   return plain(`OK${invoiceId}`);
 }
 
+function pendingStart(origin, status = 409) {
+  return json({
+    status: "START_PENDING",
+    error: "Запуск ещё не подтверждён. Повторный запуск заблокирован. Если статус не изменится, обратитесь в поддержку."
+  }, status, origin);
+}
+
+// Never follow a redirect with credentials or replay a paid POST.
+async function mixMedia(path, apiKey, options = {}) {
+  const response = await fetch(`https://mixmedia.tech/api/v1/${path}`, {
+    ...options,
+    headers: { ...options.headers, Authorization: `Bearer ${apiKey}` },
+    redirect: "manual",
+    signal: AbortSignal.timeout(30_000)
+  });
+  if (!response.ok) throw new Error("MixMedia request failed");
+  const data = await response.json();
+  if (!data || typeof data !== "object" || Array.isArray(data) ||
+      (data.code != null && Number(data.code) !== 200)) {
+    throw new Error("Invalid MixMedia response");
+  }
+  return data;
+}
+
 async function startGeneration(request, env) {
   const origin = getOrigin(request);
 
@@ -558,10 +586,8 @@ async function startGeneration(request, env) {
     return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
-  const orderId = String(body.orderId || "");
-  const accessToken = String(body.accessToken || "");
-
-  if (!orderId || !accessToken) {
+  const { orderId, accessToken } = body ?? {};
+  if (typeof orderId !== "string" || !orderId || typeof accessToken !== "string" || !accessToken) {
     return json({ error: "Нет данных заказа" }, 400, origin);
   }
 
@@ -576,26 +602,29 @@ async function startGeneration(request, env) {
   }
 
   const order = await env.DB.prepare(`
-    SELECT * FROM orders WHERE id = ?
+    SELECT status, generation_task_id, payment_provider, video_mode,
+           amount_kopecks, duration, resolution, prompt
+    FROM orders WHERE id = ?
   `).bind(orderId).first();
 
   if (!order) {
     return json({ error: "Заказ не найден" }, 404, origin);
   }
- if (
-  order.payment_provider === "test" ||
-  order.payment_provider === "robokassa_test"
-) {
+  if (order.payment_provider !== "robokassa") {
     return json({
-      error: "Тестовые заказы не запускают платную генерацию"
+      error: "Платная генерация доступна только для реальных заказов Robokassa"
     }, 403, origin);
   }
 
-  if (order.status === "generating" && order.generation_task_id) {
+  if (order.generation_task_id && ["generating", "completed", "failed"].includes(order.status)) {
     return json({
       requestId: order.generation_task_id,
-      status: "IN_PROGRESS"
+      status: order.status === "generating" ? "IN_PROGRESS" : order.status.toUpperCase()
     }, 200, origin);
+  }
+
+  if (order.status === "generating" || order.generation_task_id != null) {
+    return pendingStart(origin);
   }
 
   if (order.status !== "paid") {
@@ -635,114 +664,149 @@ async function startGeneration(request, env) {
     }, 400, origin);
   }
 
-  const uploadHeaders = {
-    Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
-  };
+  // Claim the paid order atomically before any external request.
+  // Reuse the existing 'generating' status; a null task ID means submission
+  // is pending or uncertain. Only this request may initiate a paid task.
+  const claim = await env.DB.prepare(`
+    UPDATE orders
+    SET status = 'generating', updated_at = datetime('now')
+    WHERE id = ? AND status = 'paid'
+      AND generation_task_id IS NULL AND payment_provider = 'robokassa'
+      AND amount_kopecks = ? AND video_mode = ? AND duration = ? AND resolution = ?
+      AND EXISTS (
+        SELECT 1 FROM order_access_tokens
+        WHERE order_id = orders.id AND token_hash = ? AND expires_at > datetime('now')
+      )
+  `).bind(orderId, paidKopecks, order.video_mode, order.duration, order.resolution, hash(accessToken)).run();
 
-  const uploadedImages = [];
+  if (claim.meta?.changes !== 1) return pendingStart(origin);
 
-  for (const dataUrl of images) {
-    const match = dataUrl.match(
-      /^data:image\/(jpeg|png|webp);base64,(.+)$/i
-    );
+  let submissionAttempted = false;
+  try {
+    const uploadedImages = [];
 
-    const mime = match[1].toLowerCase();
-    const binary = Uint8Array.from(
-      atob(match[2]),
-      c => c.charCodeAt(0)
-    );
+    for (const dataUrl of images) {
+      const match = dataUrl.match(
+        /^data:image\/(jpeg|png|webp);base64,(.+)$/i
+      );
 
-    const ext = mime === "jpeg" ? "jpg" : mime;
+      const mime = match[1].toLowerCase();
+      const binary = Uint8Array.from(
+        atob(match[2]),
+        c => c.charCodeAt(0)
+      );
 
-    const file = new FormData();
-    file.append(
-      "file",
-      new Blob([binary], { type: `image/${mime}` }),
-      `photo.${ext}`
-    );
+      const ext = mime === "jpeg" ? "jpg" : mime;
 
-    const uploadResponse = await fetch(
-      "https://mixmedia.tech/api/v1/files/upload",
-      {
+      const file = new FormData();
+      file.append(
+        "file",
+        new Blob([binary], { type: `image/${mime}` }),
+        `photo.${ext}`
+      );
+
+      const uploadData = await mixMedia("files/upload", env.MIXMEDIA_API_KEY, {
         method: "POST",
-        headers: uploadHeaders,
         body: file
+      });
+      const imageUrl = uploadData.data?.url || uploadData.url;
+      if (typeof imageUrl !== "string" || !/^https:\/\//i.test(imageUrl)) {
+        throw new Error("Missing upload URL");
       }
-    );
-
-    const uploadData = await uploadResponse.json().catch(() => ({}));
-    const imageUrl = uploadData.data?.url || uploadData.url;
-
-    if (!uploadResponse.ok || !imageUrl) {
-      return json({
-        error: "Не удалось загрузить фотографию в сервис генерации",
-        details: uploadData.msg || ""
-      }, 502, origin);
+      uploadedImages.push(imageUrl);
     }
 
-    uploadedImages.push(imageUrl);
-  }
+    const useSeedance2 = order.video_mode === "custom";
 
-  const useSeedance2 = order.video_mode === "custom";
+    const model = useSeedance2
+      ? "seedance-2.0-fast"
+      : "seedance-1.0-pro-fast";
 
-  const model = useSeedance2
-    ? "seedance-2.0-fast"
-    : "seedance-1.0-pro-fast";
+    const input = {
+      prompt,
+      duration: String(order.duration),
+      resolution: order.resolution,
+      aspect_ratio: "9:16",
+      output_format: "mp4"
+    };
 
-  const input = {
-    prompt,
-    duration: String(order.duration),
-    resolution: order.resolution,
-    aspect_ratio: "9:16",
-    output_format: "mp4"
-  };
+    if (useSeedance2) {
+      input.image_urls = uploadedImages;
+    } else {
+      input.first_frame_url = uploadedImages[0];
+    }
 
-  if (useSeedance2) {
-    input.image_urls = uploadedImages;
-  } else {
-    input.first_frame_url = uploadedImages[0];
-  }
-
-  const createResponse = await fetch(
-    "https://mixmedia.tech/api/v1/jobs/createTask",
-    {
+    // Once a submission is attempted, never automatically release the claim:
+    // a timeout or ambiguous provider response may hide an accepted paid job.
+    submissionAttempted = true;
+    const createData = await mixMedia("jobs/createTask", env.MIXMEDIA_API_KEY, {
       method: "POST",
-      headers: {
-        ...uploadHeaders,
-        "Content-Type": "application/json"
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, input })
+    });
+    const taskId = createData.data?.taskId || createData.taskId;
+    if (typeof taskId !== "string" || !taskId.trim()) {
+      return pendingStart(origin, 502);
     }
-  );
 
-  const createData = await createResponse.json().catch(() => ({}));
-  const taskId = createData.data?.taskId || createData.taskId;
+    try {
+      const saved = await env.DB.prepare(`
+        UPDATE orders
+        SET generation_task_id = ?, updated_at = datetime('now')
+        WHERE id = ? AND status = 'generating'
+          AND generation_task_id IS NULL
+      `).bind(taskId, orderId).run();
+      if (saved.meta?.changes !== 1) {
+        throw new Error("Generation task was not saved");
+      }
+    } catch {
+      // Internal identifiers allow support to reconcile the accepted task.
+      // Never log the access token, API key, prompt or uploaded images.
+      console.error("Generation task requires reconciliation", orderId, taskId);
+      return pendingStart(origin, 503);
+    }
 
-  if (
-    !createResponse.ok ||
-    (createData.code && Number(createData.code) !== 200) ||
-    !taskId
-  ) {
     return json({
-      error: "Не удалось запустить генерацию",
-      details: createData.msg || createData.error || "Ошибка MixMedia"
+      requestId: taskId,
+      status: "IN_QUEUE"
+    }, 200, origin);
+  } catch {
+    if (submissionAttempted) return pendingStart(origin, 502);
+
+    // Only the owner of the claim can reach this branch, before createTask.
+    // Never use a timer to reopen a possibly submitted order.
+    try {
+      const released = await env.DB.prepare(`
+        UPDATE orders
+        SET status = 'paid', updated_at = datetime('now')
+        WHERE id = ? AND status = 'generating'
+          AND generation_task_id IS NULL
+      `).bind(orderId).run();
+      if (released.meta?.changes !== 1) return pendingStart(origin, 503);
+    } catch {
+      return pendingStart(origin, 503);
+    }
+    return json({
+      error: "Не удалось загрузить фотографии. Попробуйте ещё раз.",
+      status: "UPLOAD_FAILED"
     }, 502, origin);
   }
-
-  await env.DB.prepare(`
-    UPDATE orders
-    SET status = 'generating',
-        generation_task_id = ?,
-        updated_at = datetime('now')
-    WHERE id = ? AND status = 'paid'
-  `).bind(taskId, orderId).run();
-
-  return json({
-    requestId: taskId,
-    status: "IN_QUEUE"
-  }, 200, origin);
 }
 
+// A late poll must not overwrite a terminal result or report a stale transition.
+async function finishGeneration(db, orderId, order, status) {
+  if (order.status === status) return true;
+  const saved = await db.prepare(`
+    UPDATE orders
+    SET status = ?, updated_at = datetime('now')
+    WHERE id = ? AND status = 'generating' AND generation_task_id = ?
+  `).bind(status, orderId, order.generation_task_id).run();
+  if (saved.meta?.changes === 1) return true;
+  const current = await db.prepare(`
+    SELECT status FROM orders WHERE id = ? AND generation_task_id = ?
+  `).bind(orderId, order.generation_task_id).first();
+  return current?.status === status;
+}
 
 async function generationStatus(request, env) {
   const origin = getOrigin(request);
@@ -762,10 +826,8 @@ async function generationStatus(request, env) {
     return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
-  const orderId = String(body.orderId || "");
-  const accessToken = String(body.accessToken || "");
-
-  if (!orderId || !accessToken) {
+  const { orderId, accessToken } = body ?? {};
+  if (typeof orderId !== "string" || !orderId || typeof accessToken !== "string" || !accessToken) {
     return json({ error: "Нет данных заказа" }, 400, origin);
   }
 
@@ -790,45 +852,37 @@ async function generationStatus(request, env) {
     FROM orders WHERE id = ?
   `).bind(orderId).first();
 
+  if (order?.status === "generating" && !order.generation_task_id) {
+    return pendingStart(origin);
+  }
+
   if (!order || !order.generation_task_id) {
     return json({
       error: "Генерация ещё не запущена"
     }, 404, origin);
   }
 
-  const response = await fetch(
-    `https://mixmedia.tech/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(order.generation_task_id)}`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
-      }
-    }
-  );
-
-  const data = await response.json().catch(() => ({}));
-
-  if (!response.ok || (data.code && Number(data.code) !== 200)) {
-    return json({
-      error: "Не удалось проверить статус генерации",
-      details: data.msg || data.error || ""
-    }, 502, origin);
+  let data;
+  try {
+    data = await mixMedia(
+      `jobs/recordInfo?taskId=${encodeURIComponent(order.generation_task_id)}`,
+      env.MIXMEDIA_API_KEY
+    );
+  } catch {
+    return json({ error: "Не удалось проверить статус генерации" }, 502, origin);
   }
 
   const task = data.data || data;
   const state = String(task.state || task.status || "").toLowerCase();
 
   if (state === "fail" || state === "failed" || state === "failure") {
-    await env.DB.prepare(`
-      UPDATE orders
-      SET status = 'failed',
-          updated_at = datetime('now')
-      WHERE id = ?
-    `).bind(orderId).run();
+    if (!await finishGeneration(env.DB, orderId, order, "failed")) {
+      return json({ error: "Статус заказа изменился. Обновите страницу." }, 409, origin);
+    }
 
     return json({
       status: "FAILED",
-      error: task.failMsg || task.error?.message || "Ошибка генерации"
+      error: "Ошибка генерации. Обратитесь в поддержку."
     }, 200, origin);
   }
 
@@ -844,27 +898,24 @@ async function generationStatus(request, env) {
     }
 
     const videoUrl =
-      result.videos?.[0]?.url ||
-      result.video_url ||
-      result.videoUrl ||
-      result.resultUrls?.[0] ||
+      result?.videos?.[0]?.url ||
+      result?.video_url ||
+      result?.videoUrl ||
+      result?.resultUrls?.[0] ||
       task.output?.video_url ||
       task.output?.videoUrl ||
       task.videoUrl ||
       task.video_url;
 
-    if (!videoUrl) {
+    if (typeof videoUrl !== "string" || !/^https:\/\//i.test(videoUrl)) {
       return json({
         status: "IN_PROGRESS"
       }, 200, origin);
     }
 
-    await env.DB.prepare(`
-      UPDATE orders
-      SET status = 'completed',
-          updated_at = datetime('now')
-      WHERE id = ?
-    `).bind(orderId).run();
+    if (!await finishGeneration(env.DB, orderId, order, "completed")) {
+      return json({ error: "Статус заказа изменился. Обновите страницу." }, 409, origin);
+    }
 
     return json({
       status: "COMPLETED",
@@ -927,31 +978,25 @@ export default {
         headers: {
           "Access-Control-Allow-Origin": getOrigin(request),
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type"
+          "Access-Control-Allow-Headers": "Content-Type, Authorization"
         }
       });
     }
 
     try {
       if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
-      if (path === "/api/create-order" || path === "/api/order") {
-        return path === "/api/order"
-          ? getOrder(request, env)
-          : createOrder(request, env);
-      }
-      if (path === "/api/test-order") return createTestOrder(request, env);
-     if (path === "/api/validate-generation") return validateGeneration(request, env);
-      if (path === "/api/robokassa-result") return robokassaResult(request, env);
-      if (path === "/api/start-generation") return startGeneration(request, env);
-      if (path === "/api/generation-status") return generationStatus(request, env);
-      if (path === "/api/support") return sendSupportMessage(request, env);
+      if (path === "/api/create-order") return await createOrder(request, env);
+      if (path === "/api/order") return await getOrder(request, env);
+      if (path === "/api/test-order") return await createTestOrder(request, env);
+      if (path === "/api/validate-generation") return await validateGeneration(request, env);
+      if (path === "/api/robokassa-result") return await robokassaResult(request, env);
+      if (path === "/api/start-generation") return await startGeneration(request, env);
+      if (path === "/api/generation-status") return await generationStatus(request, env);
+      if (path === "/api/support") return await sendSupportMessage(request, env);
 
       return env.ASSETS.fetch(request);
-    } catch (error) {
-      return json({
-        error: "Внутренняя ошибка сервера",
-        details: String(error)
-      }, 500, getOrigin(request));
+    } catch {
+      return json({ error: "Внутренняя ошибка сервера" }, 500, getOrigin(request));
     }
   }
 };
