@@ -577,11 +577,17 @@ async function startGeneration(request, env) {
     }, 403, origin);
   }
 
-  if (order.status === "generating" && order.generation_task_id) {
+  if (order.status === "generating") {
+    if (order.generation_task_id) {
+      return json({
+        requestId: order.generation_task_id,
+        status: "IN_PROGRESS"
+      }, 200, origin);
+    }
     return json({
-      requestId: order.generation_task_id,
-      status: "IN_PROGRESS"
-    }, 200, origin);
+      error: "Запуск уже выполняется или требует проверки. Повторный запуск заблокирован.",
+      status: "START_PENDING"
+    }, 409, origin);
   }
 
   if (order.status !== "paid") {
@@ -618,113 +624,165 @@ async function startGeneration(request, env) {
     }, 400, origin);
   }
 
-  const uploadHeaders = {
-    Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
-  };
+  // Claim the paid order atomically before any external request.
+  // Reuse the existing 'generating' status; a null task ID means submission
+  // is pending or uncertain. Only this request may initiate a paid task.
+  const claim = await env.DB.prepare(`
+    UPDATE orders
+    SET status = 'generating', updated_at = datetime('now')
+    WHERE id = ? AND status = 'paid'
+      AND generation_task_id IS NULL
+  `).bind(orderId).run();
 
-  const uploadedImages = [];
+  if (claim.meta?.changes !== 1) {
+    return json({
+      error: "Заказ уже обрабатывается. Повторный запуск заблокирован.",
+      status: "START_PENDING"
+    }, 409, origin);
+  }
 
-  for (const dataUrl of images) {
-    const match = dataUrl.match(
-      /^data:image\/(jpeg|png|webp);base64,(.+)$/i
-    );
+  let submissionAttempted = false;
+  try {
+    const uploadHeaders = {
+      Authorization: `Bearer ${env.MIXMEDIA_API_KEY}`
+    };
 
-    const mime = match[1].toLowerCase();
-    const binary = Uint8Array.from(
-      atob(match[2]),
-      c => c.charCodeAt(0)
-    );
+    const uploadedImages = [];
 
-    const ext = mime === "jpeg" ? "jpg" : mime;
+    for (const dataUrl of images) {
+      const match = dataUrl.match(
+        /^data:image\/(jpeg|png|webp);base64,(.+)$/i
+      );
 
-    const file = new FormData();
-    file.append(
-      "file",
-      new Blob([binary], { type: `image/${mime}` }),
-      `photo.${ext}`
-    );
+      const mime = match[1].toLowerCase();
+      const binary = Uint8Array.from(
+        atob(match[2]),
+        c => c.charCodeAt(0)
+      );
 
-    const uploadResponse = await fetch(
-      "https://mixmedia.tech/api/v1/files/upload",
+      const ext = mime === "jpeg" ? "jpg" : mime;
+
+      const file = new FormData();
+      file.append(
+        "file",
+        new Blob([binary], { type: `image/${mime}` }),
+        `photo.${ext}`
+      );
+
+      const uploadResponse = await fetch(
+        "https://mixmedia.tech/api/v1/files/upload",
+        {
+          method: "POST",
+          headers: uploadHeaders,
+          body: file
+        }
+      );
+
+      const uploadData = await uploadResponse.json().catch(() => ({}));
+      const imageUrl = uploadData.data?.url || uploadData.url;
+
+      if (!uploadResponse.ok || !imageUrl) {
+        return json({
+          error: "Не удалось загрузить фотографию в сервис генерации",
+          details: uploadData.msg || ""
+        }, 502, origin);
+      }
+
+      uploadedImages.push(imageUrl);
+    }
+
+    const useSeedance2 =
+      order.video_mode === "custom" || uploadedImages.length === 2;
+
+    const model = useSeedance2
+      ? "seedance-2.0-fast"
+      : "seedance-1.0-pro-fast";
+
+    const input = {
+      prompt,
+      duration: String(order.duration),
+      resolution: order.resolution,
+      aspect_ratio: "9:16",
+      output_format: "mp4"
+    };
+
+    if (useSeedance2) {
+      input.image_urls = uploadedImages;
+    } else {
+      input.first_frame_url = uploadedImages[0];
+    }
+
+    // Once a submission is attempted, never automatically release the claim:
+    // a timeout or ambiguous provider response may hide an accepted paid job.
+    submissionAttempted = true;
+    const createResponse = await fetch(
+      "https://mixmedia.tech/api/v1/jobs/createTask",
       {
         method: "POST",
-        headers: uploadHeaders,
-        body: file
+        headers: {
+          ...uploadHeaders,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ model, input })
       }
     );
 
-    const uploadData = await uploadResponse.json().catch(() => ({}));
-    const imageUrl = uploadData.data?.url || uploadData.url;
+    const createData = await createResponse.json().catch(() => ({}));
+    const taskId = createData.data?.taskId || createData.taskId;
 
-    if (!uploadResponse.ok || !imageUrl) {
+    if (
+      !createResponse.ok ||
+      (createData.code && Number(createData.code) !== 200) ||
+      !taskId
+    ) {
       return json({
-        error: "Не удалось загрузить фотографию в сервис генерации",
-        details: uploadData.msg || ""
+        error: "Не удалось подтвердить запуск генерации. Обратитесь в поддержку; повторный запуск заблокирован.",
+        status: "START_PENDING"
       }, 502, origin);
     }
 
-    uploadedImages.push(imageUrl);
-  }
-
-  const useSeedance2 =
-    order.video_mode === "custom" || uploadedImages.length === 2;
-
-  const model = useSeedance2
-    ? "seedance-2.0-fast"
-    : "seedance-1.0-pro-fast";
-
-  const input = {
-    prompt,
-    duration: String(order.duration),
-    resolution: order.resolution,
-    aspect_ratio: "9:16",
-    output_format: "mp4"
-  };
-
-  if (useSeedance2) {
-    input.image_urls = uploadedImages;
-  } else {
-    input.first_frame_url = uploadedImages[0];
-  }
-
-  const createResponse = await fetch(
-    "https://mixmedia.tech/api/v1/jobs/createTask",
-    {
-      method: "POST",
-      headers: {
-        ...uploadHeaders,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ model, input })
+    try {
+      const saved = await env.DB.prepare(`
+        UPDATE orders
+        SET generation_task_id = ?, updated_at = datetime('now')
+        WHERE id = ? AND status = 'generating'
+          AND generation_task_id IS NULL
+      `).bind(taskId, orderId).run();
+      if (saved.meta?.changes !== 1) {
+        throw new Error("Generation task was not saved");
+      }
+    } catch {
+      // Internal identifiers allow support to reconcile the accepted task.
+      // Never log the access token, API key, prompt or uploaded images.
+      console.error("Generation task requires reconciliation", orderId, taskId);
+      return json({
+        error: "Задание принято, но не удалось сохранить его статус. Обратитесь в поддержку.",
+        status: "START_PENDING"
+      }, 503, origin);
     }
-  );
 
-  const createData = await createResponse.json().catch(() => ({}));
-  const taskId = createData.data?.taskId || createData.taskId;
-
-  if (
-    !createResponse.ok ||
-    (createData.code && Number(createData.code) !== 200) ||
-    !taskId
-  ) {
     return json({
-      error: "Не удалось запустить генерацию",
-      details: createData.msg || createData.error || "Ошибка MixMedia"
+      requestId: taskId,
+      status: "IN_QUEUE"
+    }, 200, origin);
+  } catch {
+    return json({
+      error: submissionAttempted
+        ? "Статус запуска неизвестен. Обратитесь в поддержку; повторный запуск заблокирован."
+        : "Не удалось подготовить фотографии. Попробуйте ещё раз.",
+      status: submissionAttempted ? "START_PENDING" : "UPLOAD_FAILED"
     }, 502, origin);
+  } finally {
+    if (!submissionAttempted) {
+      // No createTask call was made, so a retry is safe.
+      await env.DB.prepare(`
+        UPDATE orders
+        SET status = 'paid', updated_at = datetime('now')
+        WHERE id = ? AND status = 'generating'
+          AND generation_task_id IS NULL
+      `).bind(orderId).run();
+    }
   }
-
-  await env.DB.prepare(`
-    UPDATE orders
-    SET status = 'generating',
-        generation_task_id = ?,
-        updated_at = datetime('now')
-    WHERE id = ? AND status = 'paid'
-  `).bind(taskId, orderId).run();
-
-  return json({
-    requestId: taskId,
-    status: "IN_QUEUE"
-  }, 200, origin);
 }
 
 
@@ -773,6 +831,13 @@ async function generationStatus(request, env) {
     SELECT status, generation_task_id
     FROM orders WHERE id = ?
   `).bind(orderId).first();
+
+  if (order?.status === "generating" && !order.generation_task_id) {
+    return json({
+      error: "Запуск ещё не подтверждён. Если статус не изменится, обратитесь в поддержку.",
+      status: "START_PENDING"
+    }, 409, origin);
+  }
 
   if (!order || !order.generation_task_id) {
     return json({
