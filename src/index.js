@@ -1,3 +1,4 @@
+import { epochSeconds } from "./sql-time.mjs";
 import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 
@@ -203,18 +204,52 @@ async function createOrder(request, env) {
   const tokenHash = hash(accessToken);
   const amountKopecks = price * 100;
 
-  let invoiceId = randomInt(100000000, 999999999);
-  let attempts = 0;
+  let invoiceId;
+  try {
+    await env.DB.prepare(`
+      INSERT INTO users (id, email, created_at)
+      VALUES (?, ?, datetime('now'))
+      ON CONFLICT DO NOTHING
+    `).bind(crypto.randomUUID(), email).run();
 
-  while (attempts < 5) {
-    const exists = await env.DB.prepare(
-      "SELECT id FROM orders WHERE provider_payment_id = ?"
-    ).bind(String(invoiceId)).first();
-
-    if (!exists) break;
-
-    invoiceId = randomInt(100000000, 999999999);
-    attempts++;
+    const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+    if (!user?.id) throw new Error("Missing user");
+    // The unique index arbitrates concurrent invoice reservations. Never
+    // retry an ambiguous write or return a new link for a repeated order.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      invoiceId = String(randomInt(100000000, 1000000000));
+      try {
+        await env.DB.batch([
+          env.DB.prepare(`
+            INSERT OR ABORT INTO orders
+            (id, user_id, amount_kopecks, status, created_at, updated_at,
+             email, video_mode, duration, resolution, prompt, payment_provider,
+             provider_payment_id, photo_count, photo_key_until)
+            VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
+                    ?, ?, ?, ?, ?, ?, ?, ?, unixepoch() + 86400)
+          `).bind(
+            orderId, user.id, amountKopecks, email, mode, duration, resolution,
+            prompt, provider, invoiceId, body.imageCount
+          ),
+          env.DB.prepare(`
+            INSERT INTO order_access_tokens
+            (id, order_id, token_hash, expires_at, created_at)
+            VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
+          `).bind(crypto.randomUUID(), orderId, tokenHash)
+        ]);
+        break;
+      } catch (error) {
+        const existing = await env.DB.prepare("SELECT 1 FROM orders WHERE id = ?").bind(orderId).first();
+        if (existing) {
+          return json({ error: "Заказ уже создан. Проверьте его статус перед оплатой." }, 409, origin);
+        }
+        if (attempt === 4 || !/UNIQUE constraint failed: orders[.]provider_payment_id\b/.test(error.message)) {
+          throw error;
+        }
+      }
+    }
+  } catch {
+    return json({ error: "Не удалось создать заказ" }, 500, origin);
   }
 
   const amount = price.toFixed(2);
@@ -235,42 +270,6 @@ async function createOrder(request, env) {
     `&Email=${encodeURIComponent(email)}` +
     (test ? "&IsTest=1" : "") +
     "&Culture=ru";
-
-  try {
-    await env.DB.prepare(`
-      INSERT INTO users (id, email, created_at)
-      VALUES (?, ?, datetime('now'))
-      ON CONFLICT DO NOTHING
-    `).bind(crypto.randomUUID(), email).run();
-
-    const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
-    if (!user?.id) throw new Error("Missing user");
-    await env.DB.batch([
-      env.DB.prepare(`
-        INSERT OR ABORT INTO orders
-        (id, user_id, amount_kopecks, status, created_at, updated_at,
-         email, video_mode, duration, resolution, prompt, payment_provider,
-         provider_payment_id, photo_count, photo_key_until)
-        VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
-                ?, ?, ?, ?, ?, ?, ?, ?, unixepoch() + 86400)
-      `).bind(
-        orderId, user.id, amountKopecks, email, mode, duration, resolution,
-        prompt, provider, String(invoiceId), body.imageCount
-      ),
-      env.DB.prepare(`
-        INSERT INTO order_access_tokens
-        (id, order_id, token_hash, expires_at, created_at)
-        VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
-      `).bind(crypto.randomUUID(), orderId, tokenHash)
-    ]);
-  } catch {
-    if (body.checkoutId && await env.DB.prepare("SELECT 1 FROM orders WHERE id = ?").bind(orderId).first()) {
-      return json({ error: "Заказ уже создан. Проверьте его статус перед оплатой." }, 409, origin);
-    }
-    return json({
-      error: "Не удалось создать заказ"
-    }, 500, origin);
-  }
 
   const response = json({
     orderId,
@@ -453,9 +452,9 @@ async function getOrder(request, env) {
   if (!id || !token) return json({ error: "Не указан заказ или ключ доступа" }, 400, origin);
 
   const access = await env.DB.prepare(`
-    SELECT unixepoch(expires_at) - unixepoch() AS remaining FROM order_access_tokens
+    SELECT ${epochSeconds("expires_at")} - unixepoch() AS remaining FROM order_access_tokens
     WHERE order_id = ? AND token_hash = ?
-      AND expires_at > datetime('now')
+      AND ${epochSeconds("expires_at")} > unixepoch()
   `).bind(id, hash(token)).first();
 
   if (!access) return json({ error: "Заказ не найден или срок доступа истёк" }, 403, origin);
@@ -505,7 +504,7 @@ async function orderPhotoKey(request, env) {
   const order = await env.DB.prepare(`
     SELECT o.photo_key_until, o.photo_count FROM orders AS o
     JOIN order_access_tokens AS a ON a.order_id = o.id
-    WHERE o.id = ? AND a.token_hash = ? AND a.expires_at > datetime('now')
+    WHERE o.id = ? AND a.token_hash = ? AND ${epochSeconds("a.expires_at")} > unixepoch()
       AND o.photo_key_until > unixepoch() AND o.generation_task_id IS NULL
       AND (o.status = 'created' OR (o.status = 'paid' AND o.payment_provider = 'robokassa'))
   `).bind(orderId, hash(token)).first();
@@ -534,11 +533,15 @@ async function robokassaResult(request, env) {
     return plain("Bad request", 400);
   }
 
-  const order = await env.DB.prepare(`
+  // Refuse ambiguous notifications even during a partial migration.
+  const { results } = await env.DB.prepare(`
     SELECT id, amount_kopecks, status, payment_provider
     FROM orders
-    WHERE provider_payment_id = ?
-  `).bind(invoiceId).first();
+    WHERE provider_payment_id = ? AND provider_payment_id <> ''
+    LIMIT 2
+  `).bind(invoiceId).all();
+  if (results.length > 1) return plain("Ambiguous invoice", 409);
+  const order = results[0];
 
   if (!order) {
     return plain("Order not found", 404);
@@ -648,7 +651,7 @@ async function startGeneration(request, env) {
   const access = await env.DB.prepare(`
     SELECT order_id FROM order_access_tokens
     WHERE order_id = ? AND token_hash = ?
-      AND expires_at > datetime('now')
+      AND ${epochSeconds("expires_at")} > unixepoch()
   `).bind(orderId, hash(accessToken)).first();
 
   if (!access) {
@@ -737,7 +740,7 @@ async function startGeneration(request, env) {
       AND amount_kopecks = ? AND video_mode = ? AND duration = ? AND resolution = ?
       AND EXISTS (
         SELECT 1 FROM order_access_tokens
-        WHERE order_id = orders.id AND token_hash = ? AND expires_at > datetime('now')
+        WHERE order_id = orders.id AND token_hash = ? AND ${epochSeconds("expires_at")} > unixepoch()
       )
   `).bind(attempt, orderId, paidKopecks, order.video_mode, order.duration, order.resolution, hash(accessToken)).run();
 
@@ -913,7 +916,7 @@ async function generationStatus(request, env) {
   const access = await env.DB.prepare(`
     SELECT order_id FROM order_access_tokens
     WHERE order_id = ? AND token_hash = ?
-      AND expires_at > datetime('now')
+      AND ${epochSeconds("expires_at")} > unixepoch()
   `).bind(orderId, hash(accessToken)).first();
 
   if (!access) {

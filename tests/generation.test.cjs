@@ -48,7 +48,7 @@ async function provider(request) {
 
 function localWorker(settings = {}) {
   const options = {
-    modules: [config.main, 'src/recovery.js'].map(path => ({ type: 'ESModule', path })), cf: false,
+    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
     compatibilityDate: config.compatibility_date,
     compatibilityFlags: config.compatibility_flags,
     d1Databases: ['DB'], outboundService: provider,
@@ -62,16 +62,13 @@ function localWorker(settings = {}) {
 }
 
 async function setupSchema(db, beforeMigration) {
-  // Minimal local schema for the Worker queries. Never load the production binding.
-  await db.exec([
-    'CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE, created_at TEXT)',
-    'CREATE TABLE orders (id TEXT PRIMARY KEY, user_id TEXT, email TEXT, amount_kopecks INTEGER, status TEXT, video_mode TEXT, duration INTEGER, resolution TEXT, prompt TEXT, payment_provider TEXT, provider_payment_id TEXT UNIQUE, generation_task_id TEXT, created_at TEXT, updated_at TEXT)',
-    'CREATE TABLE order_access_tokens (id TEXT PRIMARY KEY, order_id TEXT, token_hash TEXT, expires_at TEXT, created_at TEXT)',
-    'CREATE TABLE payment_events (id TEXT PRIMARY KEY, provider TEXT, provider_event_id TEXT UNIQUE, status TEXT, created_at TEXT)'
-  ].join(';\n'));
+  await db.exec(readFileSync('tests/legacy-schema.sql','utf8').trim());
+  await db.exec("INSERT INTO users(id) VALUES ('fixture')");
   if (beforeMigration) await beforeMigration(db);
-  const migration = readFileSync('migrations/0001_order_recovery.sql', 'utf8');
-  await db.exec(migration.replace(/^--.*$/gm, '').trim());
+  for (const name of ['0001_order_recovery.sql', '0002_unique_invoice.sql']) {
+    const migration = readFileSync('migrations/' + name, 'utf8');
+    await db.exec(migration.replace(/^--.*$/gm, '').trim());
+  }
 }
 
 before(async () => {
@@ -86,9 +83,10 @@ beforeEach(async () => {
   mock = { upload: uploaded, create: accepted, status: () => Response.json({ state: 'running' }) };
   await db.exec(['DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
     'DELETE FROM payment_events', 'DROP TRIGGER IF EXISTS deny_update'].join(';\n'));
+  await db.exec("INSERT INTO users(id) VALUES ('fixture')");
   await db.prepare(`INSERT INTO orders
-    (id, amount_kopecks, status, video_mode, duration, resolution, prompt, payment_provider, provider_payment_id)
-    VALUES (?,2900,'paid','standard',5,'480p','local description','robokassa','123456789')`)
+    (id, user_id, amount_kopecks, status, video_mode, duration, resolution, prompt, payment_provider, provider_payment_id)
+    VALUES (?,'fixture',2900,'paid','standard',5,'480p','local description','robokassa','123456789')`)
     .bind(access.orderId).run();
   await db.prepare(`INSERT INTO order_access_tokens (id, order_id, token_hash, expires_at)
     VALUES ('token', ?, ?, datetime('now','+1 day'))`).bind(access.orderId, tokenHash).run();
@@ -333,8 +331,8 @@ test('older payment pages still work but cannot override a supplied bearer heade
 });
 
 test('two paid orders remain independent', async () => {
-  await db.exec("INSERT INTO orders (id,amount_kopecks,status,video_mode,duration,resolution,prompt,payment_provider) VALUES ('second',2900,'paid','standard',5,'480p','local','robokassa')");
-  await db.prepare("INSERT INTO order_access_tokens VALUES ('other','second',?,datetime('now','+1 day'),datetime('now'))")
+  await db.exec("INSERT INTO orders (id,user_id,amount_kopecks,status,video_mode,duration,resolution,prompt,payment_provider) VALUES ('second','fixture',2900,'paid','standard',5,'480p','local','robokassa')");
+  await db.prepare("INSERT INTO order_access_tokens (id,order_id,token_hash,expires_at,created_at) VALUES ('other','second',?,datetime('now','+1 day'),datetime('now'))")
     .bind(createHash('sha256').update('second-access').digest('hex')).run();
   const second = { orderId: 'second', accessToken: 'second-access' };
   let created = 0;
@@ -510,7 +508,7 @@ test('recovery: late callbacks preserve start time, ambiguous job only accepts a
   assert.equal(await apply({ ...options, action: 'release-preparing', task: undefined }), null);
   assert.equal(await apply({ ...options, attempt: 'stale-attempt' }), null);
   assert.equal((await start()).http, 409);
-  await db.exec("INSERT INTO orders (id,generation_task_id) VALUES ('taken','taken-task')");
+  await db.exec("INSERT INTO orders (id,user_id,amount_kopecks,generation_task_id) VALUES ('taken','fixture',2900,'taken-task')");
   assert.equal(await apply({ ...options, task: 'taken-task' }), null);
   assert.equal((await apply(options)).generation_phase, 'reconciled');
   assert.equal(await apply(options), null);
@@ -654,7 +652,7 @@ test('pause: default denies new live invoices and paid starts, accepts callbacks
     await setupSchema(database);
     assert.deepEqual(await (await api(worker, 'checkout-config')).json(), { test: false, available: false });
     assert.equal((await api(worker, 'create-order', liveInvoice())).status, 503);
-    await database.exec("INSERT INTO orders (id, status, amount_kopecks, video_mode, duration, resolution, prompt, payment_provider, provider_payment_id) VALUES ('local-order','created',2900,'standard',5,'480p','local','robokassa','123456789')");
+    await database.exec("INSERT INTO orders (id, user_id, status, amount_kopecks, video_mode, duration, resolution, prompt, payment_provider, provider_payment_id) VALUES ('local-order','fixture','created',2900,'standard',5,'480p','local','robokassa','123456789')");
     await database.prepare("INSERT INTO order_access_tokens (order_id,token_hash,expires_at) VALUES ('local-order',?,datetime('now','+1 day'))").bind(tokenHash).run();
     const SignatureValue = createHash('md5').update('29.00:123456789:local-result').digest('hex');
     const result = await worker.dispatchFetch(site + '/api/robokassa-result', {
@@ -702,7 +700,7 @@ test('migration: keeps six legacy states intact and enforces unique order and ta
     let original;
     await setupSchema(database, async old => {
       for (const [i, [state, task]] of legacy.entries()) {
-        await old.prepare('INSERT INTO orders (id, status, generation_task_id, provider_payment_id) VALUES (?,?,?,?)')
+        await old.prepare("INSERT INTO orders (id,user_id,amount_kopecks,status,generation_task_id,provider_payment_id) VALUES (?,'fixture',2900,?,?,?)")
           .bind('order-' + i, state, task, String(1000 + i)).run();
       }
       original = (await old.prepare(select).all()).results;
@@ -715,10 +713,107 @@ test('migration: keeps six legacy states intact and enforces unique order and ta
     assert.ok(columns.slice(14).every(field => field.notnull === 0));
     const indexes = (await database.prepare('PRAGMA index_list(orders)').all()).results;
     assert.deepEqual(indexes.map(i => i.name).filter(n => n.startsWith('orders_')).sort(),
-      ['orders_distinct_task', 'orders_pending_start', 'orders_video_expiry']);
-    await assert.rejects(database.prepare("INSERT INTO orders (id) VALUES ('order-1')").run(), /UNIQUE/);
+      ['orders_distinct_invoice', 'orders_distinct_task', 'orders_pending_start', 'orders_video_expiry']);
+    await assert.rejects(database.prepare("INSERT INTO orders (id,user_id,amount_kopecks) VALUES ('order-1','fixture',2900)").run(), /UNIQUE/);
     await assert.rejects(database.prepare("UPDATE orders SET generation_task_id='task-3' WHERE id='order-2'").run(), /UNIQUE/);
     assert.deepEqual((await database.prepare(select).all()).results, original);
+    assert.deepEqual(calls, []);
+  } finally { await worker.dispose(); }
+});
+
+test('D1: integer expiry works for access, photo recovery, submission and polling', async () => {
+  await db.exec("UPDATE order_access_tokens SET expires_at=unixepoch()+3600");
+  await db.exec("UPDATE orders SET photo_count=1, photo_key_until=unixepoch()+3600");
+  const res = await mf.dispatchFetch(site + '/api/order?id=local-order', {
+    headers: { Authorization: 'Bearer ' + access.accessToken }
+  });
+  assert.equal(res.status, 200);
+  const set = res.headers.get('set-cookie');
+  const seconds = Number(set.match(/Max-Age=(\d+)/)[1]);
+  assert.ok(seconds > 0 && seconds <= 3600);
+  const cookie = set.split(';')[0];
+  const body = { orderId: access.orderId };
+  assert.equal((await request('order-photo-key', body, cookie)).status, 200);
+  assert.equal((await request('start-generation', { ...body, images: [photo] }, cookie)).status, 200);
+  assert.equal((await request('generation-status', body, cookie)).status, 200);
+  assert.deepEqual(types(), ['upload', 'create', 'status']);
+});
+
+test('D1: expired Unix seconds, milliseconds and malformed dates grant no access', async () => {
+  await db.exec("UPDATE orders SET photo_count=1, photo_key_until=unixepoch()+3600");
+  const cookie = '__Host-tv-local-order=' + access.accessToken;
+  for (const expiry of ["unixepoch()-1", "unixepoch()", "unixepoch()*1000", "'not-a-date'"]) {
+    await db.exec('UPDATE order_access_tokens SET expires_at=' + expiry);
+    assert.equal((await request('order?id=local-order', null, cookie)).status, 403);
+    assert.equal((await request('order-photo-key', { orderId: access.orderId }, cookie)).status, 403);
+    assert.equal((await start()).http, 403);
+    assert.equal((await status()).http, 403);
+  }
+  assert.equal((await row()).status, 'paid');
+  assert.deepEqual(calls, []);
+});
+
+test('D1: legacy reconciliation enforces 15 minutes for both timestamp formats', async () => {
+  const { reconciliationSql } = await import('../scripts/reconcile.mjs');
+  const attach = reconciliationSql({ action: 'attach', order: access.orderId, attempt: 'legacy',
+    verified: true, ticket: 'SUP-123', task: 'confirmed-task' });
+  await db.exec("UPDATE orders SET status='generating'");
+  for (const timestamp of ['unixepoch()', 'unixepoch()-600', "datetime('now','-10 minutes')", "'unknown'"]) {
+    await db.exec('UPDATE orders SET updated_at=' + timestamp);
+    assert.equal(await db.prepare(attach).first(), null);
+    assert.equal((await start()).status, 'START_PENDING');
+  }
+  await db.exec('UPDATE orders SET updated_at=unixepoch()-900');
+  assert.equal((await db.prepare(attach).first()).generation_phase, 'reconciled');
+  assert.equal((await start()).requestId, 'confirmed-task');
+  assert.deepEqual(calls, []);
+});
+
+test('D1: duplicate invoice blocked across providers, missing invoice allowed', async () => {
+  const insert = invoice => db.prepare(`INSERT INTO orders
+    (id,user_id,amount_kopecks,payment_provider,provider_payment_id)
+    VALUES (?,'fixture',2900,'robokassa_test',?)`).bind(crypto.randomUUID(), invoice).run();
+  await assert.rejects(insert('123456789'), /UNIQUE constraint failed: orders.provider_payment_id/);
+  for (const invoice of [null, null, '', '']) await insert(invoice);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM orders').first()).n, 5);
+  assert.deepEqual(calls, []);
+});
+
+test('D1: pre-existing invoice conflict stops migration and callback without choosing a customer', async () => {
+  const worker = localWorker();
+  try {
+    const database = (await worker.getBindings()).DB;
+    await assert.rejects(setupSchema(database, async old => {
+      await old.exec(`INSERT INTO orders (id,user_id,amount_kopecks,payment_provider,provider_payment_id) VALUES ('a','fixture',2900,'robokassa','123456789'),('b','fixture',2900,'robokassa','123456789')`);
+    }), /UNIQUE constraint failed: orders.provider_payment_id/);
+    const SignatureValue = createHash('md5').update('29.00:123456789:local-result').digest('hex');
+    const result = await worker.dispatchFetch(site + '/api/robokassa-result', {
+      method: 'POST', body: new URLSearchParams({ InvId: '123456789', OutSum: '29.00', SignatureValue })
+    });
+    assert.equal(result.status, 409);
+    assert.equal((await database.prepare("SELECT COUNT(*) AS n FROM orders WHERE status='created'").first()).n, 2);
+    assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM payment_events').first()).n, 0);
+    assert.deepEqual(calls, []);
+  } finally { await worker.dispose(); }
+});
+
+test('D1: migrations preserve 15 existing text expiries and foreign keys', async () => {
+  const worker = localWorker();
+  try {
+    const database = (await worker.getBindings()).DB;
+    const select = 'SELECT id,expires_at,typeof(expires_at) AS kind FROM order_access_tokens ORDER BY id';
+    let before;
+    await setupSchema(database, async old => {
+      await old.exec("INSERT INTO orders(id,user_id,amount_kopecks) VALUES ('old','fixture',2900)");
+      await old.batch(Array.from({ length: 15 }, (_, i) => old.prepare(`INSERT INTO order_access_tokens
+        (id,order_id,token_hash,expires_at) VALUES (?,'old',?,datetime('now',?))`)
+        .bind('id-' + i, 'mock-' + i, (i - 7) + ' days')));
+      before = (await old.prepare(select).all()).results;
+    });
+    assert.equal(before.length, 15);
+    assert.ok(before.every(r => r.kind === 'text'));
+    assert.deepEqual((await database.prepare(select).all()).results, before);
+    assert.deepEqual((await database.prepare('PRAGMA foreign_key_check').all()).results, []);
     assert.deepEqual(calls, []);
   } finally { await worker.dispose(); }
 });

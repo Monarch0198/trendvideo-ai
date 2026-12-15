@@ -1,5 +1,6 @@
 // Offline only: print one guarded statement for an authorized human to review.
 // Never connect to D1, fetch from the provider, accept a secret or create a task.
+import { epochSeconds } from '../src/sql-time.mjs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
@@ -14,9 +15,10 @@ export function reconciliationSql({ action, order, attempt, task, ticket, verifi
     updated_at = datetime('now')`;
   if (action === 'attach' && typeof task === 'string' && identifier.test(task)) {
     const guard = attempt === 'legacy'
-      ? "generation_attempt_id IS NULL AND generation_phase IS NULL AND updated_at <= datetime('now', '-15 minutes')"
+      ? `generation_attempt_id IS NULL AND generation_phase IS NULL
+    AND ${epochSeconds('updated_at')} <= unixepoch() - 900`
       : `generation_attempt_id = '${attempt}' AND generation_phase = 'submitting'
-    AND submission_started_at <= datetime('now', '-15 minutes')`;
+    AND ${epochSeconds('submission_started_at')} <= unixepoch() - 900`;
     return `UPDATE orders SET generation_task_id = '${task}', generation_phase = 'reconciled',
     photo_key_until = NULL, ${audit}
   WHERE ${base} AND ${guard}
@@ -29,7 +31,7 @@ export function reconciliationSql({ action, order, attempt, task, ticket, verifi
     generation_attempt_id = NULL, generation_started_at = NULL, ${audit}
   WHERE ${base} AND generation_attempt_id = '${attempt}'
     AND generation_phase = 'preparing' AND submission_started_at IS NULL
-    AND generation_started_at <= datetime('now', '-15 minutes')
+    AND ${epochSeconds('generation_started_at')} <= unixepoch() - 900
   RETURNING id, status, generation_phase, reconciliation_ref;`;
   }
   throw new Error('Only attach with a confirmed task or release-preparing is permitted.');
