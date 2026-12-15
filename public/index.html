@@ -1282,19 +1282,20 @@ promptCard.style.display = opening ? 'none' : 'block';
   estimatePrice();
 });
 
-  function estimatePrice() {
+  // Match the server's paid order modes. Keep the UI mode separate from
+  // the pricing mode so ready-made premium effects retain their interface.
   const prices = {
     standard: {
-      "5-480p": 39, "5-720p": 59,
-      "8-480p": 59, "8-720p": 79,
-      "10-480p": 69, "10-720p": 89,
-      "12-480p": 89, "12-720p": 99
+      "5-480p": 29, "5-720p": 49,
+      "8-480p": 49, "8-720p": 69,
+      "10-480p": 59, "10-720p": 79,
+      "12-480p": 69, "12-720p": 89
     },
     custom: {
-      "5-480p": 39, "5-720p": 59,
-      "8-480p": 59, "8-720p": 79,
-      "10-480p": 69, "10-720p": 89,
-      "12-480p": 89, "12-720p": 99
+      "5-480p": 49, "5-720p": 89,
+      "8-480p": 79, "8-720p": 139,
+      "10-480p": 99, "10-720p": 169,
+      "12-480p": 119, "12-720p": 199
     },
     animate: {
       "5-480p": 19, "5-720p": 29,
@@ -1303,15 +1304,23 @@ promptCard.style.display = opening ? 'none' : 'block';
       "12-480p": 49, "12-720p": 59
     }
   };
+  const tariffNames = { standard: 'Трендовое видео', custom: 'Премиум-видео', animate: 'Оживление фото' };
 
-  const seconds = Number(durationBox.value);
-  const quality = qualityBox.value;
-  const price = prices[activeMode][`${seconds}-${quality}`];
+  function getPricingMode(mode, title) {
+    if (mode === 'custom' || mode === 'animate') return mode;
+    return ['Сюрприз из сена', 'Романтика', 'Король или королева'].some(name => title.includes(name))
+      ? 'custom' : 'standard';
+  }
 
-  document.getElementById('priceEstimate').textContent =
-    `Стоимость выбранного видео: ${price} ₽. Генерация пока отключена.`;
-
-  return { price };
+  function estimatePrice() {
+    const title = document.querySelector('.trend.active')?.querySelector('b')?.textContent || '';
+    const tariff = getPricingMode(activeMode, title);
+    const seconds = Number(durationBox.value);
+    const quality = qualityBox.value;
+    const price = prices[tariff][`${seconds}-${quality}`];
+    document.getElementById('priceEstimate').textContent =
+      `${tariffNames[tariff]} — ${price} ₽. Сейчас тестовая оплата, генерация отключена.`;
+    return { price, tariff };
   }
   durationBox.addEventListener('change', estimatePrice);
 qualityBox.addEventListener('change', estimatePrice);
@@ -1687,8 +1696,11 @@ generate.addEventListener('click', async () => {
   if (busy) return;
 
   const mode = activeMode;
+  const selectedTitle = document.querySelector('.trend.active')?.querySelector('b')?.textContent || '';
+  const tariffMode = getPricingMode(mode, selectedTitle);
   const seconds = Number(durationBox.value);
   const quality = qualityBox.value;
+  const expectedPriceRubles = prices[tariffMode][`${seconds}-${quality}`];
 
   let imageFiles = [];
   let prompt = '';
@@ -1767,7 +1779,7 @@ generate.addEventListener('click', async () => {
 
   } else {
     const activeTrend = document.querySelector('.trend.active');
-    const trendTitle = activeTrend?.querySelector('b')?.textContent || '';
+    const trendTitle = selectedTitle;
     const userDescription = promptBox.value.trim();
 
     if (trendTitle.includes('Сюрприз из сена')) {
@@ -1877,10 +1889,12 @@ const response = await fetch('/api/create-order', {
   },
   body: JSON.stringify({
     email,
-    mode,
+    mode: tariffMode,
     prompt,
     duration: seconds,
-    resolution: quality
+    resolution: quality,
+    imageCount: imageDataList.length,
+    expectedPriceRubles
   })
 });
 
@@ -1892,6 +1906,10 @@ if (!response.ok || !submitted.paymentUrl) {
     : submitted.error || 'Не удалось создать заказ';
 
   throw new Error(reason);
+}
+
+if (submitted.amountRubles !== expectedPriceRubles || submitted.test !== true) {
+  throw new Error('Параметры тестового заказа изменились. Обнови страницу и проверь цену.');
 }
 
 sessionStorage.setItem(
