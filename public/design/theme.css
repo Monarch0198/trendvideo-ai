@@ -25,4 +25,4 @@ body.tv-design,body.tv-order{--tv-bg:#0c0914;--tv-panel:#171020;--tv-line:#44305
 @media(prefers-reduced-motion:reduce){.tv-design *{scroll-behavior:auto!important;transition:none!important}}
 
 /* Keep the entire approved scene visible on every effect card. */
-.tv-design #trends .trend img{height:auto!important;aspect-ratio:5/2;object-fit:contain!important;object-position:center!important;background:linear-gradient(135deg,#20162d,#120e1a)!important}
+.tv-design #trends .trend img{height:auto!important;aspect-ratio:1/1;object-fit:contain!important;object-position:center!important;background:linear-gradient(135deg,#20162d,#120e1a)!important}
