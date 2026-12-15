@@ -1,4 +1,4 @@
-const CACHE = 'trendvideo-v5';
+const CACHE = 'trendvideo-v6';
 
 const CORE = [
   new URL('./', self.registration.scope).href,
