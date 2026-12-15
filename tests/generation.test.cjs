@@ -21,6 +21,11 @@ async function provider(request) {
   const url = new URL(request.url);
   const event = { url: url.origin + url.pathname, method: request.method };
   calls.push(event);
+  if (url.href === 'https://api.resend.com/emails' && request.method === 'POST') {
+    event.type = 'support';
+    event.body = await request.json();
+    return Response.json({ id: 'local' });
+  }
   if (url.origin === 'https://mixmedia.tech' &&
       request.headers.get('authorization') === 'Bearer local-key') {
     if (url.pathname === '/api/v1/files/upload' && request.method === 'POST') {
@@ -41,20 +46,22 @@ async function provider(request) {
   return new Response('Unexpected subrequest', { status: 500 });
 }
 
-before(async () => {
+function localWorker(settings = {}) {
   const options = {
-    modules: true, scriptPath: config.main, cf: false,
+    modules: [config.main, 'src/recovery.js'].map(path => ({ type: 'ESModule', path })), cf: false,
     compatibilityDate: config.compatibility_date,
     compatibilityFlags: config.compatibility_flags,
     d1Databases: ['DB'], outboundService: provider,
     bindings: {
-      MIXMEDIA_API_KEY: 'local-key', ROBOKASSA_MERCHANT_LOGIN: 'local-shop',
+      MIXMEDIA_API_KEY: 'local-key', RESEND_API_KEY: 'local-mail', ROBOKASSA_MERCHANT_LOGIN: 'local-shop',
       ROBOKASSA_TEST_PASSWORD_1: 'local-one', ROBOKASSA_TEST_PASSWORD_2: 'local-two',
-      ROBOKASSA_PASSWORD_2: 'local-result'
+      ROBOKASSA_PASSWORD_2: 'local-result', ...settings
     }
   };
-  mf = new Miniflare(convertV4MiniflareOptions(options));
-  db = (await mf.getBindings()).DB;
+  return new Miniflare(convertV4MiniflareOptions(options));
+}
+
+async function setupSchema(db) {
   // Minimal local schema for the Worker queries. Never load the production binding.
   await db.exec([
     'CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE, created_at TEXT)',
@@ -62,6 +69,14 @@ before(async () => {
     'CREATE TABLE order_access_tokens (id TEXT PRIMARY KEY, order_id TEXT, token_hash TEXT, expires_at TEXT, created_at TEXT)',
     'CREATE TABLE payment_events (id TEXT PRIMARY KEY, provider TEXT, provider_event_id TEXT UNIQUE, status TEXT, created_at TEXT)'
   ].join(';\n'));
+  const migration = readFileSync('migrations/0001_order_recovery.sql', 'utf8');
+  await db.exec(migration.replace(/^--.*$/gm, '').trim());
+}
+
+before(async () => {
+  mf = localWorker();
+  db = (await mf.getBindings()).DB;
+  await setupSchema(db);
 });
 after(async () => { await mf?.dispose(); });
 
@@ -358,4 +373,227 @@ test('simultaneous initial and repeated requests while uploading', { timeout: 10
   }
   assert.equal((await initial).status, 'IN_QUEUE');
   assert.deepEqual(types(), ['upload', 'create']);
+});
+
+// Additional recovery tests on the migrated local D1 database.
+function request(path, body, cookie, origin = site) {
+  return mf.dispatchFetch(site + '/api/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: cookie || '' },
+    body: body && JSON.stringify(body)
+  });
+}
+
+async function checkout() {
+  const response = await request('create-order', {
+    recovery: true, mode: 'custom', duration: 5, resolution: '480p',
+    email: 'local@example.invalid', prompt: 'original', expectedPriceRubles: 49,
+    imageCount: 2, test: false, payment_provider: 'robokassa'
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.test, true);
+  assert.ok(!('accessToken' in result));
+  const set = response.headers.get('set-cookie');
+  assert.match(set, /^__Host-tv-/);
+  for (const flag of ['Secure', 'HttpOnly', 'SameSite=Lax', 'Path=/', 'Max-Age=2592000']) {
+    assert.ok(set.includes(flag));
+  }
+  return { id: result.orderId, cookie: set.split(';')[0], invoice: new URL(result.paymentUrl).searchParams.get('InvId') };
+}
+
+function notifyPayment(invoice, amount, secret) {
+  const SignatureValue = createHash('md5').update([amount, invoice, secret].join(':')).digest('hex');
+  return mf.dispatchFetch(site + '/api/robokassa-result', {
+    method: 'POST', body: new URLSearchParams({ InvId: invoice, OutSum: amount, SignatureValue })
+  });
+}
+
+test('recovery: browser cookie persists, is order-specific and cannot be used cross-origin', async () => {
+  const first = await checkout();
+  const second = await checkout();
+  const key = (id, cookie, origin) => request('order-photo-key', { orderId: id }, cookie, origin);
+  assert.equal((await key(first.id)).status, 403);
+  assert.equal((await key(first.id, second.cookie)).status, 403);
+  assert.equal((await key(first.id, first.cookie, 'https://www.trendvideo-ai.ru')).status, 403);
+  const a = await key(first.id, first.cookie);
+  assert.equal(a.headers.get('cache-control'), 'no-store');
+  const data = await a.json();
+  assert.equal(data.count, 2);
+  assert.equal(Buffer.from(data.key, 'base64').length, 32);
+  assert.equal((await (await key(first.id, first.cookie)).json()).key, data.key);
+  assert.notEqual((await (await key(second.id, second.cookie)).json()).key, data.key);
+  const res = await request('order?id=' + first.id, null, first.cookie);
+  assert.equal(res.status, 200);
+  assert.doesNotMatch(await res.text(), /accessToken|token_hash|"key"/);
+  await db.prepare('UPDATE orders SET photo_key_until=unixepoch()-1 WHERE id=?').bind(first.id).run();
+  assert.equal((await key(first.id, first.cookie)).status, 403);
+  assert.equal((await request('order?id=' + first.id, null, first.cookie)).status, 200);
+  await db.exec("UPDATE order_access_tokens SET expires_at=datetime('now', '-1 hour')");
+  assert.equal((await key(second.id, second.cookie)).status, 403);
+  assert.equal((await request('order?id=' + first.id, null, first.cookie)).status, 403);
+});
+
+test('recovery: signed test payment is idempotent and can never submit or release photos', async () => {
+  const { id, cookie, invoice } = await checkout();
+  assert.equal((await notifyPayment(invoice, '49.00', 'local-result')).status, 403);
+  assert.equal((await notifyPayment(invoice, '50.00', 'local-two')).status, 400);
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await notifyPayment(invoice, '49.00', 'local-two')).status, 200);
+  }
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM payment_events').first()).n, 1);
+  const order = await (await request('order?id=' + id, null, cookie)).json();
+  assert.equal(order.status, 'paid');
+  assert.equal(order.test, true);
+  assert.equal(order.canStart, false);
+  assert.equal((await request('order-photo-key', { orderId: id }, cookie)).status, 403);
+  assert.equal((await request('start-generation', { orderId: id, images: [photo, photo] }, cookie)).status, 403);
+  assert.deepEqual(calls, []);
+});
+
+test('recovery: paid fixture resumes with original prompt and two photos, video survives provider outage', async () => {
+  const { id, cookie, invoice } = await checkout();
+  await db.prepare("UPDATE orders SET payment_provider='robokassa' WHERE id=?").bind(id).run();
+  assert.equal((await notifyPayment(invoice, '49.00', 'local-two')).status, 403);
+  assert.equal((await notifyPayment(invoice, '49.00', 'local-result')).status, 200);
+  const order = await (await request('order?id=' + id, null, cookie)).json();
+  assert.equal(order.test, false);
+  assert.equal(order.canStart, true);
+  const launch = (images, origin) => request('start-generation', { orderId: id, images, prompt: 'changed' }, cookie, origin);
+  assert.equal((await launch([photo])).status, 400);
+  assert.equal((await launch([photo, photo], 'https://www.trendvideo-ai.ru')).status, 400);
+  assert.equal((await launch([photo, photo])).status, 200);
+  assert.equal(calls[2].body.input.prompt, 'original');
+  assert.equal((await request('order-photo-key', { orderId: id }, cookie)).status, 403);
+  mock.status = () => Response.json({ state: 'success', videoUrl: 'https://example.invalid/video.mp4' });
+  const poll = async () => (await request('generation-status', { orderId: id, preferSaved: true }, cookie)).json();
+  assert.equal((await poll()).status, 'COMPLETED');
+  mock.status = () => Response.error();
+  assert.equal((await poll()).videoUrl, 'https://example.invalid/video.mp4');
+  assert.equal((await request('generation-status', { orderId: id, preferSaved: true })).status, 400);
+  assert.deepEqual(types(), ['upload', 'upload', 'create', 'status']);
+  await db.prepare('UPDATE orders SET video_url_until=unixepoch()-1 WHERE id=?').bind(id).run();
+  mock.status = () => Response.json({ state: 'success', videoUrl: 'https://example.invalid/updated.mp4' });
+  assert.equal((await poll()).videoUrl, 'https://example.invalid/updated.mp4');
+  assert.equal((await (await launch([photo, photo])).json()).status, 'COMPLETED');
+  assert.deepEqual(types(), ['upload', 'upload', 'create', 'status', 'status']);
+});
+
+test('recovery: legacy bearer receives a bounded cookie, missing credentials never authorize playback', async () => {
+  const response = await mf.dispatchFetch(site + '/api/order?id=local-order', {
+    headers: { Authorization: 'Bearer ' + access.accessToken }
+  });
+  const set = response.headers.get('set-cookie');
+  assert.ok(Number(set.match(/Max-Age=(\d+)/)[1]) <= 86400);
+  assert.equal((await request('order?id=local-order', null, set.split(';')[0])).status, 200);
+  assert.equal((await request('order?id=local-order')).status, 400);
+});
+
+test('recovery: late callbacks preserve start time, ambiguous job only accepts a verified single link', async () => {
+  const { reconciliationSql } = await import('../scripts/reconcile.mjs');
+  mock.create = () => Response.error();
+  assert.equal((await start()).status, 'START_PENDING');
+  const pending = await row();
+  assert.equal(pending.generation_phase, 'submitting');
+  const options = { order: access.orderId, attempt: pending.generation_attempt_id, action: 'attach',
+    task: 'local-task', ticket: 'SUP-42', verified: true };
+  const apply = params => db.prepare(reconciliationSql(params)).first();
+  assert.throws(() => reconciliationSql({ ...options, verified: false }));
+  assert.throws(() => reconciliationSql({ ...options, task: "invalid'" }));
+  assert.equal(await apply(options), null);
+  await db.exec("UPDATE orders SET updated_at=datetime('now','-2 days'),submission_started_at=datetime('now','-1 day')");
+  const stale = await row();
+  assert.equal((await notifyPayment('123456789', '29.00', 'local-result')).status, 200);
+  assert.equal((await row()).updated_at, stale.updated_at);
+  assert.equal((await row()).generation_started_at, stale.generation_started_at);
+  assert.equal(await apply({ ...options, action: 'release-preparing', task: undefined }), null);
+  assert.equal(await apply({ ...options, attempt: 'stale-attempt' }), null);
+  assert.equal((await start()).http, 409);
+  await db.exec("INSERT INTO orders (id,generation_task_id) VALUES ('taken','taken-task')");
+  assert.equal(await apply({ ...options, task: 'taken-task' }), null);
+  assert.equal((await apply(options)).generation_phase, 'reconciled');
+  assert.equal(await apply(options), null);
+  assert.equal((await start()).requestId, 'local-task');
+  mock.status = () => Response.json({ state: 'success', videoUrl: 'https://example.invalid/verified.mp4' });
+  assert.equal((await status()).status, 'COMPLETED');
+  assert.deepEqual(types(), ['upload', 'create', 'status']);
+});
+
+test('recovery: a manually retired upload cannot submit or release a newer attempt', { timeout: 10000 }, async () => {
+  const { reconciliationSql } = await import('../scripts/reconcile.mjs');
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  mock.upload = async () => { entered.resolve(); await resume.promise; return uploaded(); };
+  const old = start();
+  try {
+    await entered.promise;
+    const pending = await row();
+    assert.equal(pending.generation_phase, 'preparing');
+    await db.exec("UPDATE orders SET generation_started_at=datetime('now','-2 days')");
+    const sql = reconciliationSql({ action: 'release-preparing', attempt: pending.generation_attempt_id,
+      order: access.orderId, ticket: 'SUP-99', verified: true });
+    assert.equal((await db.prepare(sql).first()).status, 'paid');
+    mock.upload = uploaded;
+    assert.equal((await start()).status, 'IN_QUEUE');
+  } finally { resume.resolve(); }
+  assert.equal((await old).status, 'START_PENDING');
+  assert.equal((await row()).generation_task_id, 'local-task');
+  assert.deepEqual(types(), ['upload', 'upload', 'create']);
+});
+
+test('recovery: support receives the order number and no access token', async () => {
+  const result = await post('support', { email: 'local@example.invalid', message: 'Help', order: access.orderId });
+  assert.equal(result.ok, true);
+  assert.equal(calls[0].type, 'support');
+  assert.ok(calls[0].body.text.includes(access.orderId));
+  assert.ok(!calls[0].body.text.includes(access.accessToken));
+});
+
+test('recovery: simulated live checkout is server-only and uses separate signature material', async () => {
+  const local = localWorker({ ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign' });
+  try {
+    const database = (await local.getBindings()).DB;
+    await setupSchema(database);
+    const order = { mode: 'standard', duration: 5, resolution: '480p', email: 'local@example.invalid',
+      expectedPriceRubles: 29, prompt: 'example', imageCount: 1, test: true };
+    const create = recovery => local.dispatchFetch(site + '/api/create-order', {
+      method: 'POST', headers: { Origin: site, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...order, recovery })
+    });
+    assert.equal((await create(false)).status, 400);
+    const created = await (await create(true)).json();
+    assert.equal(created.test, false);
+    assert.ok(!created.accessToken);
+    const params = new URL(created.paymentUrl).searchParams;
+    assert.equal(params.has('IsTest'), false);
+    const expected = createHash('md5').update('local-shop:29.00:' + params.get('InvId') + ':local-sign').digest('hex');
+    assert.equal(params.get('SignatureValue'), expected.toUpperCase());
+    const saved = await database.prepare('SELECT status, payment_provider FROM orders WHERE id=?')
+      .bind(created.orderId).first();
+    assert.equal(saved.payment_provider, 'robokassa');
+    assert.equal(saved.status, 'created');
+    assert.deepEqual(calls, []);
+  } finally { await local.dispose(); }
+});
+
+test('recovery: never display a different provider task or unsafe video URL', async () => {
+  await start();
+  mock.status = () => Response.json({ state: 'success', taskId: 'other', videoUrl: 'https://example.invalid/other' });
+  assert.equal((await status()).http, 502);
+  mock.status = () => Response.json({ state: 'success', videoUrl: 'javascript:alert(1)' });
+  assert.equal((await status()).status, 'IN_PROGRESS');
+  assert.equal((await row()).video_url, null);
+  assert.equal((await row()).status, 'generating');
+});
+
+test('recovery: legacy ambiguous orders can only be linked, never reopened', async () => {
+  const { reconciliationSql } = await import('../scripts/reconcile.mjs');
+  await db.exec("UPDATE orders SET status='generating', updated_at=datetime('now','-2 days')");
+  const legacy = { order: access.orderId, attempt: 'legacy', verified: true, ticket: 'SUP-101' };
+  assert.throws(() => reconciliationSql({ ...legacy, action: 'release-preparing' }));
+  assert.equal((await start()).status, 'START_PENDING');
+  const sql = reconciliationSql({ ...legacy, action: 'attach', task: 'old-task' });
+  assert.equal((await db.prepare(sql).first()).generation_phase, 'reconciled');
+  assert.equal((await start()).requestId, 'old-task');
+  assert.deepEqual(calls, []);
 });
