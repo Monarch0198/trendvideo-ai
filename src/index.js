@@ -89,6 +89,31 @@ function makeToken() {
 }
 
 
+// This switch stops new paid jobs independently of checkout and callbacks.
+function generationEnabled(env) {
+  return env.PAID_GENERATION_ENABLED === "true" && Boolean(env.MIXMEDIA_API_KEY);
+}
+
+function checkoutSettings(env) {
+  const login = env.ROBOKASSA_MERCHANT_LOGIN;
+  const test = env.ROBOKASSA_MODE !== "live";
+  const password1 = test ? env.ROBOKASSA_TEST_PASSWORD_1 : env.ROBOKASSA_PASSWORD_1;
+  const password2 = test ? env.ROBOKASSA_TEST_PASSWORD_2 : env.ROBOKASSA_PASSWORD_2;
+  const available = Boolean(env.DB && login && password1 && password2 &&
+    (test || (generationEnabled(env) && password1 !== env.ROBOKASSA_TEST_PASSWORD_1 &&
+      password2 !== env.ROBOKASSA_TEST_PASSWORD_2)));
+  return { login, password1, test, available };
+}
+
+function checkoutConfig(request, env) {
+  const origin = getOrigin(request);
+  if (request.method !== "GET" || !validOrigin(request)) {
+    return json({ error: "Недопустимый запрос" }, 403, origin);
+  }
+  const { test, available } = checkoutSettings(env);
+  return json({ test, available }, 200, origin);
+}
+
 async function createOrder(request, env) {
   const origin = getOrigin(request);
 
@@ -104,19 +129,10 @@ async function createOrder(request, env) {
     return json({ error: "База данных не подключена" }, 500, origin);
   }
 
-  const login = env.ROBOKASSA_MERCHANT_LOGIN;
-  // Only an explicit server setting can select live checkout.
-  const test = env.ROBOKASSA_MODE !== "live";
+  const { login, password1, test, available } = checkoutSettings(env);
   const provider = test ? "robokassa_test" : "robokassa";
-  const password1 = test ? env.ROBOKASSA_TEST_PASSWORD_1 : env.ROBOKASSA_PASSWORD_1;
-  const password2 = test ? env.ROBOKASSA_TEST_PASSWORD_2 : env.ROBOKASSA_PASSWORD_2;
-
-  if (!login || !password1 || !password2 ||
-      (!test && (password1 === env.ROBOKASSA_TEST_PASSWORD_1 ||
-                 password2 === env.ROBOKASSA_TEST_PASSWORD_2))) {
-    return json({
-      error: "Оплата Robokassa не настроена"
-    }, 503, origin);
+  if (!available) {
+    return json({ error: "Оплата временно недоступна. Попробуйте позже." }, 503, origin);
   }
 
   let body;
@@ -129,6 +145,19 @@ async function createOrder(request, env) {
   const recovery = body?.recovery === true;
   if (!body || (!test && (!recovery || typeof body.prompt !== "string" || !body.prompt.trim()))) {
     return json({ error: "Обновите страницу и проверьте описание заказа." }, 400, origin);
+  }
+  // Legacy pages can only create test invoices. A stale page must never
+  // silently switch the customer from a test invoice to a real one.
+  if ((body.expectedTest !== undefined && body.expectedTest !== test) ||
+      (!test && (body.expectedTest !== false || body.confirmLive !== true))) {
+    return json({ error: "Проверьте режим оплаты. Обновите страницу и подтвердите сумму." }, 409, origin);
+  }
+  // A UUID is a public order number, never an access credential. Reuse the
+  // orders primary key for idempotency across concurrent copies of a request.
+  if ((!test || body.checkoutId !== undefined) &&
+      (typeof body.checkoutId !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(body.checkoutId))) {
+    return json({ error: "Обновите страницу перед оплатой." }, 400, origin);
   }
   const email = String(body.email || "").trim().toLowerCase();
   const mode = String(body.mode || "standard");
@@ -169,7 +198,7 @@ async function createOrder(request, env) {
     return json({ error: "Цена изменилась. Обновите страницу и проверьте новую стоимость.", amountRubles: price }, 409, origin);
   }
 
-  const orderId = crypto.randomUUID();
+  const orderId = body.checkoutId ?? crypto.randomUUID();
   const accessToken = makeToken();
   const tokenHash = hash(accessToken);
   const amountKopecks = price * 100;
@@ -218,7 +247,7 @@ async function createOrder(request, env) {
     if (!user?.id) throw new Error("Missing user");
     await env.DB.batch([
       env.DB.prepare(`
-        INSERT INTO orders
+        INSERT OR ABORT INTO orders
         (id, user_id, amount_kopecks, status, created_at, updated_at,
          email, video_mode, duration, resolution, prompt, payment_provider,
          provider_payment_id, photo_count, photo_key_until)
@@ -235,6 +264,9 @@ async function createOrder(request, env) {
       `).bind(crypto.randomUUID(), orderId, tokenHash)
     ]);
   } catch {
+    if (body.checkoutId && await env.DB.prepare("SELECT 1 FROM orders WHERE id = ?").bind(orderId).first()) {
+      return json({ error: "Заказ уже создан. Проверьте его статус перед оплатой." }, 409, origin);
+    }
     return json({
       error: "Не удалось создать заказ"
     }, 500, origin);
@@ -440,7 +472,8 @@ async function getOrder(request, env) {
   const response = json({
     orderId: order.id,
     test: ["robokassa_test", "test"].includes(order.payment_provider),
-    canStart: order.payment_provider === "robokassa" && order.status === "paid" &&
+    generationEnabled: generationEnabled(env),
+    canStart: generationEnabled(env) && order.payment_provider === "robokassa" && order.status === "paid" &&
       order.generation_task_id === null,
     photoCount: order.photo_count,
     generationStartedAt: order.generation_started_at,
@@ -595,10 +628,6 @@ async function startGeneration(request, env) {
     return json({ error: "Метод не поддерживается" }, 405, origin);
   }
 
-  if (!env.MIXMEDIA_API_KEY) {
-    return json({ error: "Сервис генерации не настроен" }, 503, origin);
-  }
-
   if (!env.DB) {
     return json({ error: "База данных не подключена" }, 503, origin);
   }
@@ -656,6 +685,10 @@ async function startGeneration(request, env) {
     return json({
       error: "Сначала необходимо оплатить заказ"
     }, 402, origin);
+  }
+
+  if (!generationEnabled(env)) {
+    return json({ status: "GENERATION_PAUSED", error: "Запуск временно приостановлен. Заказ оплачен." }, 503, origin);
   }
 
   const images = Array.isArray(body.images) ? body.images : [];
@@ -1037,6 +1070,7 @@ export default {
 
     try {
       if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
+      if (path === "/api/checkout-config") return checkoutConfig(request, env);
       if (path === "/api/create-order") return await createOrder(request, env);
       if (path === "/api/order-photo-key") return await orderPhotoKey(request, env);
       if (path === "/api/order") return await getOrder(request, env);

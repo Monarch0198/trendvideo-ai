@@ -2,6 +2,7 @@
   'use strict';
 
   const store = globalThis.orderStore;
+  const gate = globalThis.checkoutGate;
   const box = document.getElementById('status');
   const number = document.getElementById('orderNumber');
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -12,7 +13,10 @@
   try {
     session = JSON.parse(sessionStorage.getItem('trendvideo_pending_payment'));
   } catch { /* The cookie may still be available after a browser restart. */ }
-  const orderId = requested || session?.orderId || recent[0]?.id;
+  // A stale tab must not hide a newer checkout after a refresh. Keep a
+  // legacy bearer in its original tab until it has been upgraded to a cookie.
+  const selected = store && !store.valid(requested) ? null : requested;
+  const orderId = selected || (session?.accessToken && session.orderId) || recent[0]?.id || session?.orderId;
   let accessToken = orderId === session?.orderId ? session?.accessToken : undefined;
 
   let firstMessage = true;
@@ -52,9 +56,26 @@
     box.append(document.createElement('br'), button);
   }
 
+  function separateOrder(state) {
+    gate?.previous(orderId, state);
+    if (!gate?.blocked) return;
+    action('Оформить другой заказ', () => {
+      if (gate.allowSeparate(orderId)) {
+        message('Можно оформить отдельный заказ. Оплату предыдущего заказа проверь по его номеру.');
+        action('Проверить предыдущий заказ', () => { gate.previous(orderId, 'checking'); return restore(); });
+      }
+    });
+  }
+
+  function paused() {
+    message('Заказ оплачен. Запуск видео временно приостановлен. Вернись позже, повторно платить не нужно.');
+    action('Проверить статус', restore);
+  }
+
   function unavailable() {
     message('Не удалось проверить заказ. Не оплачивай его повторно. Проверь доступ в том же браузере или сообщи номер заказа поддержке.', true);
     action('Проверить заказ', restore);
+    separateOrder('unknown');
   }
 
   async function lookup(token) {
@@ -72,7 +93,7 @@
       body: JSON.stringify(payload), cache: 'no-store', redirect: 'error'
     });
     const data = await response.json();
-    if (!response.ok && !['START_PENDING', 'UPLOAD_FAILED'].includes(data.status)) {
+    if (!response.ok && !['START_PENDING', 'UPLOAD_FAILED', 'GENERATION_PAUSED'].includes(data.status)) {
       throw new Error('Order unavailable');
     }
     return data;
@@ -116,6 +137,7 @@
     message('Подготавливаем оплаченный заказ…');
     const data = await post('start-generation', { orderId, accessToken, images });
     if (data.status === 'START_PENDING') return pending();
+    if (data.status === 'GENERATION_PAUSED') return paused();
     if (data.status === 'UPLOAD_FAILED') {
       message('Загрузка прервалась до запуска. Повторная оплата не нужна.', true);
       action('Проверить заказ', restore);
@@ -155,6 +177,7 @@
       for (let attempt = 0; attempt < 20; attempt++) {
         const data = await lookup(accessToken);
         if (!box) return;
+        if (data.orderId !== orderId) return unavailable();
         // A legacy session can be retired only after the new cookie works.
         if (accessToken && store && data.orderId === orderId) {
           try {
@@ -168,14 +191,17 @@
         if (supportOrder && !supportOrder.value) supportOrder.value = orderId;
         if (data.status === 'created') {
           message('Ожидаем подтверждение ' + (data.test ? 'тестовой ' : '') + 'оплаты. Не оплачивай повторно.');
+          separateOrder('created');
           if (attempt < 19) await wait(3000);
+          if (gate && !gate.blocked) return;
           continue;
         }
+        gate?.previous(orderId, data.test ? 'test' : 'paid');
         if (data.test) {
           await store?.erase(orderId);
           return message('Тестовый заказ. Платная генерация отключена.');
         }
-        globalThis.activePaidOrder = orderId;
+        if (data.status === 'paid' && data.generationEnabled === false) return paused();
         if (data.status === 'paid' && data.canStart) {
           message('Заказ оплачен. Создание видео начнётся только после подтверждения.');
           action('Создать видео без повторной оплаты', async () => {
@@ -195,10 +221,12 @@
       }
       message('Подтверждение оплаты пока не получено. Заказ сохранён.');
       action('Проверить оплату', restore);
+      separateOrder('created');
     } catch { unavailable(); }
   }
 
   if (!orderId || (store && !store.valid(orderId))) {
+    gate?.previous(null, 'none');
     if (number) message('Нет сохранённого заказа. Открой страницу в браузере, в котором оформлял заказ.');
     return;
   }

@@ -585,7 +585,7 @@ footer {
 </head>
 <body>
 <main class="wrap">
-<header><div class="logo">TrendVideo<span>.AI</span></div><div class="pill">ТЕСТОВАЯ ВЕРСИЯ</div></header>
+<header><div class="logo">TrendVideo<span>.AI</span></div><div class="pill" id="paymentBadge">ПРОВЕРКА ОПЛАТЫ</div></header>
 <div class="tag">Фото → идея для видео</div>
 <h1>Генератор трендовых видео<br>из фото с помощью ИИ</h1>
 <p class="sub">
@@ -599,7 +599,7 @@ footer {
   <p>✨ <b>2. Выбери эффект</b> — придумай танец, смешную сцену или превращение.</p>
   <p>🎬 <b>3. Настрой видео</b> — выбери качество и длительность.</p>
   <p>🚀 <b>4. Получи результат</b> — после запуска генерации сможешь посмотреть и скачать видео.</p>
-  <p class="note">Сейчас сайт находится в тестовом режиме. Генерация пока отключена.</p>
+  <p class="note" id="paymentNote">Проверяем режим оплаты…</p>
 </section>
 <section class="card" id="standardPhotoCard" style="display:none">
 <label class="label">1. Загрузи фотографию</label>
@@ -908,7 +908,7 @@ footer {
 </div>
 <div class="price-display">
   <p class="note" id="priceEstimate">
-    Стоимость будет рассчитана перед запуском. Сейчас генерация отключена на время тестирования.
+    Проверяем режим оплаты…
   </p>
 
 <div style="margin-top:16px;padding:14px 15px;border:1px solid rgba(168,85,247,0.3);border-radius:14px;background:rgba(168,85,247,0.07);">
@@ -1103,7 +1103,7 @@ function updateGenerateButton() {
   const consent = document.getElementById('consent');
 const customerEmail = document.getElementById('customerEmail');
 const validEmail = customerEmail && customerEmail.checkValidity() && customerEmail.value.trim();
-generate.disabled = !ready || busy || !consent?.checked || !validEmail;
+generate.disabled = !window.checkoutGate?.ready() || !ready || busy || !consent?.checked || !validEmail;
 }
  const consentCheckbox = document.getElementById('consent');
 if (consentCheckbox) {
@@ -1319,7 +1319,7 @@ promptCard.style.display = opening ? 'none' : 'block';
     const quality = qualityBox.value;
     const price = prices[tariff][`${seconds}-${quality}`];
     document.getElementById('priceEstimate').textContent =
-      `${tariffNames[tariff]} — ${price} ₽. Сейчас тестовая оплата, генерация отключена.`;
+      `${tariffNames[tariff]} — ${price} ₽. ${window.checkoutGate?.note || 'Проверяем режим оплаты…'}`;
     return { price, tariff };
   }
   durationBox.addEventListener('change', estimatePrice);
@@ -1358,7 +1358,7 @@ preview.style.display = 'block';
 removePhoto.style.display = 'block';
 updateGenerateButton();
 photoUploadLabel.style.display = 'none';
-  statusBox.style.display = 'none';
+  if (!window.checkoutGate?.blocked) statusBox.style.display = 'none';
   resultBox.style.display = 'none';
   videoResult.removeAttribute('src');
   downloadVideo.removeAttribute('href');
@@ -1638,9 +1638,7 @@ window.addEventListener('pageshow', event => {
 });
 
 generate.addEventListener('click', async () => {
-  if (busy) return;
-  if (window.activePaidOrder && !confirm('Заказ № ' + window.activePaidOrder +
-      ' уже оплачен. Создать отдельный заказ с новой оплатой?')) return;
+  if (busy || !window.checkoutGate?.ready()) return;
 
   const mode = activeMode;
   const selectedTitle = document.querySelector('.trend.active')?.querySelector('b')?.textContent || '';
@@ -1803,7 +1801,7 @@ generate.addEventListener('click', async () => {
   }
 
   // A preset may have awaited its reference images while a second click arrived.
-  if (busy) return;
+  if (busy || !window.checkoutGate.confirmOrder(expectedPriceRubles)) return;
   busy = true;
   updateGenerateButton();
   resultBox.style.display = 'none';
@@ -1834,43 +1832,10 @@ if (!consent || !consent.checked) {
 if (!window.orderStore || !window.isSecureContext || !window.crypto?.subtle) {
   throw new Error('Безопасное сохранение недоступно. Открой сайт по HTTPS и обнови страницу.');
 }
-const response = await fetch('/api/create-order', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({
-    email,
-    recovery: true,
-    mode: tariffMode,
-    prompt,
-    duration: seconds,
-    resolution: quality,
-    imageCount: imageDataList.length,
-    expectedPriceRubles
-  })
-});
-
-const submitted = await response.json();
-
-if (!response.ok || !submitted.paymentUrl) {
-  const reason = submitted.details
-    ? `${submitted.error || 'Ошибка создания заказа'}: ${submitted.details}`
-    : submitted.error || 'Не удалось создать заказ';
-
-  throw new Error(reason);
-}
-
-if (submitted.amountRubles !== expectedPriceRubles || typeof submitted.test !== 'boolean') {
-  throw new Error('Параметры заказа изменились. Обнови страницу и проверь цену.');
-}
-if (submitted.accessToken) {
-  throw new Error('Обнови страницу перед оплатой. Не удалось подготовить безопасное восстановление.');
-}
-await window.orderStore.save(submitted.orderId, imageDataList);
-const kind = submitted.test ? 'тестовой оплате' : 'оплате';
-showStatus(`Заказ № ${submitted.orderId}. Переходим к ${kind}…`);
-window.location.assign(submitted.paymentUrl);
+await window.checkoutGate.open({
+  email, mode: tariffMode, prompt, duration: seconds, resolution: quality,
+  imageCount: imageDataList.length, expectedPriceRubles
+}, imageDataList);
 leavingForPayment = true;
  
   } catch (error) {
@@ -1953,6 +1918,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 }
 </script>
 <script src="./order-store.js"></script>
+<script src="./checkout.js"></script>
 <script src="./payment-flow.js"></script>
 <section class="faq-section" style="max-width:900px;margin:50px auto;padding:24px;color:inherit;">
   <h2>Как создать AI-видео из фотографии?</h2>
@@ -1968,7 +1934,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   <p>Лучше использовать чёткие фотографии с хорошо различимым главным объектом.</p>
 
   <h2>Можно ли создать видео бесплатно?</h2>
-  <p>Сервис находится в тестовом режиме. Доступность генерации и её стоимость будут объявлены отдельно.</p>
+  <p id="paymentFaq">Стоимость зависит от выбранного тарифа.</p>
 </section>
   <footer style="text-align:center;padding:25px 15px;margin-top:30px;border-top:1px solid #444;color:inherit;font-size:14px;">
   <p>© TrendVideo AI</p>

@@ -61,7 +61,7 @@ function localWorker(settings = {}) {
   return new Miniflare(convertV4MiniflareOptions(options));
 }
 
-async function setupSchema(db) {
+async function setupSchema(db, beforeMigration) {
   // Minimal local schema for the Worker queries. Never load the production binding.
   await db.exec([
     'CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE, created_at TEXT)',
@@ -69,12 +69,13 @@ async function setupSchema(db) {
     'CREATE TABLE order_access_tokens (id TEXT PRIMARY KEY, order_id TEXT, token_hash TEXT, expires_at TEXT, created_at TEXT)',
     'CREATE TABLE payment_events (id TEXT PRIMARY KEY, provider TEXT, provider_event_id TEXT UNIQUE, status TEXT, created_at TEXT)'
   ].join(';\n'));
+  if (beforeMigration) await beforeMigration(db);
   const migration = readFileSync('migrations/0001_order_recovery.sql', 'utf8');
   await db.exec(migration.replace(/^--.*$/gm, '').trim());
 }
 
 before(async () => {
-  mf = localWorker();
+  mf = localWorker({ PAID_GENERATION_ENABLED: 'true' });
   db = (await mf.getBindings()).DB;
   await setupSchema(db);
 });
@@ -550,12 +551,13 @@ test('recovery: support receives the order number and no access token', async ()
 });
 
 test('recovery: simulated live checkout is server-only and uses separate signature material', async () => {
-  const local = localWorker({ ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign' });
+  const local = localWorker({ ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign', PAID_GENERATION_ENABLED: 'true' });
   try {
     const database = (await local.getBindings()).DB;
     await setupSchema(database);
     const order = { mode: 'standard', duration: 5, resolution: '480p', email: 'local@example.invalid',
-      expectedPriceRubles: 29, prompt: 'example', imageCount: 1, test: true };
+      expectedPriceRubles: 29, prompt: 'example', imageCount: 1, test: true,
+      expectedTest: false, confirmLive: true, checkoutId: crypto.randomUUID() };
     const create = recovery => local.dispatchFetch(site + '/api/create-order', {
       method: 'POST', headers: { Origin: site, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...order, recovery })
@@ -596,4 +598,127 @@ test('recovery: legacy ambiguous orders can only be linked, never reopened', asy
   assert.equal((await db.prepare(sql).first()).generation_phase, 'reconciled');
   assert.equal((await start()).requestId, 'old-task');
   assert.deepEqual(calls, []);
+});
+
+const liveFixture = { ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign' };
+function liveInvoice() {
+  return { recovery: true, mode: 'standard', duration: 5, resolution: '480p', prompt: 'local',
+    expectedPriceRubles: 29, imageCount: 1, email: 'buyer@example.invalid',
+    expectedTest: false, confirmLive: true, checkoutId: crypto.randomUUID() };
+}
+function api(worker, path, data) {
+  return worker.dispatchFetch(site + '/api/' + path, {
+    method: data ? 'POST' : 'GET', headers: { Origin: site, 'Content-Type': 'application/json' },
+    body: data && JSON.stringify(data)
+  });
+}
+
+test('checkout: config returns only the server mode and availability, a stale live page stops', async () => {
+  const config = await api(mf, 'checkout-config');
+  assert.equal(config.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await config.json(), { test: true, available: true });
+  assert.equal((await api(mf, 'create-order', liveInvoice())).status, 409);
+  assert.deepEqual(calls, []);
+});
+
+test('checkout: simulated live requires explicit confirmation and consistent mode, concurrent copies create one invoice', async () => {
+  const worker = localWorker({ ...liveFixture, PAID_GENERATION_ENABLED: 'true' });
+  try {
+    const database = (await worker.getBindings()).DB;
+    await setupSchema(database);
+    assert.deepEqual(await (await api(worker, 'checkout-config')).json(), { test: false, available: true });
+    const invoice = liveInvoice();
+    const create = body => api(worker, 'create-order', { ...invoice, ...body });
+    for (const body of [{ confirmLive: false }, { confirmLive: undefined }, { expectedTest: true }, { expectedTest: undefined }]) {
+      assert.equal((await create(body)).status, 409);
+    }
+    for (const checkoutId of [undefined, 'invalid', null]) assert.equal((await create({ checkoutId })).status, 400);
+    const responses = await Promise.all(Array.from({ length: 8 }, () => create({})));
+    assert.equal(responses.filter(response => response.status === 200).length, 1);
+    const repeated = responses.filter(response => response.status === 409);
+    assert.equal(repeated.length, 7);
+    for (const response of repeated) {
+      assert.equal(response.headers.get('set-cookie'), null);
+      assert.equal((await response.json()).paymentUrl, undefined);
+    }
+    assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM orders').first()).n, 1);
+    assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM order_access_tokens').first()).n, 1);
+    assert.deepEqual(calls, []);
+  } finally { await worker.dispose(); }
+});
+
+test('pause: default denies new live invoices and paid starts, accepts callbacks and preserves playback', async () => {
+  const worker = localWorker(liveFixture);
+  try {
+    const database = (await worker.getBindings()).DB;
+    await setupSchema(database);
+    assert.deepEqual(await (await api(worker, 'checkout-config')).json(), { test: false, available: false });
+    assert.equal((await api(worker, 'create-order', liveInvoice())).status, 503);
+    await database.exec("INSERT INTO orders (id, status, amount_kopecks, video_mode, duration, resolution, prompt, payment_provider, provider_payment_id) VALUES ('local-order','created',2900,'standard',5,'480p','local','robokassa','123456789')");
+    await database.prepare("INSERT INTO order_access_tokens (order_id,token_hash,expires_at) VALUES ('local-order',?,datetime('now','+1 day'))").bind(tokenHash).run();
+    const SignatureValue = createHash('md5').update('29.00:123456789:local-result').digest('hex');
+    const result = await worker.dispatchFetch(site + '/api/robokassa-result', {
+      method: 'POST', body: new URLSearchParams({ InvId: '123456789', OutSum: '29.00', SignatureValue })
+    });
+    assert.equal(await result.text(), 'OK123456789');
+    const info = await (await worker.dispatchFetch(site + '/api/order?id=local-order', {
+      headers: { Authorization: 'Bearer ' + access.accessToken }
+    })).json();
+    assert.equal(info.status, 'paid');
+    assert.equal(info.generationEnabled, false);
+    assert.equal(info.canStart, false);
+    const paused = await api(worker, 'start-generation', { ...startBody, PAID_GENERATION_ENABLED: 'true' });
+    assert.equal(paused.status, 503);
+    assert.equal((await paused.json()).status, 'GENERATION_PAUSED');
+    assert.deepEqual(await database.prepare('SELECT status, generation_attempt_id FROM orders').first(),
+      { status: 'paid', generation_attempt_id: null });
+    await database.exec("UPDATE orders SET status='generating'");
+    assert.equal((await (await api(worker, 'start-generation', startBody)).json()).status, 'START_PENDING');
+    await database.exec("UPDATE orders SET status='completed', generation_task_id='mock', video_url='https://video.invalid/movie', video_url_until=unixepoch()+120");
+    assert.equal((await (await api(worker, 'generation-status', { ...access, preferSaved: true })).json()).status, 'COMPLETED');
+    assert.deepEqual(calls, []);
+  } finally { await worker.dispose(); }
+});
+
+test('pause: only the exact enabled value plus a provider key can open live checkout', async () => {
+  for (const settings of [{ PAID_GENERATION_ENABLED: 'false' }, { PAID_GENERATION_ENABLED: '1' },
+    { PAID_GENERATION_ENABLED: 'true', MIXMEDIA_API_KEY: '' }]) {
+    const worker = localWorker({ ...liveFixture, ...settings });
+    try {
+      assert.deepEqual(await (await api(worker, 'checkout-config')).json(), { test: false, available: false });
+      assert.equal((await api(worker, 'create-order', liveInvoice())).status, 503);
+    } finally { await worker.dispose(); }
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('migration: keeps six legacy states intact and enforces unique order and task IDs', async () => {
+  const worker = localWorker();
+  try {
+    const database = (await worker.getBindings()).DB;
+    const legacy = [['created', null], ['paid', null], ['generating', null],
+      ['generating', 'task-3'], ['completed', 'task-4'], ['failed', 'task-5']];
+    const select = 'SELECT id, status, generation_task_id, provider_payment_id FROM orders ORDER BY id';
+    let original;
+    await setupSchema(database, async old => {
+      for (const [i, [state, task]] of legacy.entries()) {
+        await old.prepare('INSERT INTO orders (id, status, generation_task_id, provider_payment_id) VALUES (?,?,?,?)')
+          .bind('order-' + i, state, task, String(1000 + i)).run();
+      }
+      original = (await old.prepare(select).all()).results;
+    });
+    assert.equal(original.length, 6);
+    assert.deepEqual((await database.prepare(select).all()).results, original);
+    const columns = (await database.prepare('PRAGMA table_info(orders)').all()).results;
+    assert.equal(columns.find(field => field.name === 'id').pk, 1);
+    assert.equal(columns.length, 24);
+    assert.ok(columns.slice(14).every(field => field.notnull === 0));
+    const indexes = (await database.prepare('PRAGMA index_list(orders)').all()).results;
+    assert.deepEqual(indexes.map(i => i.name).filter(n => n.startsWith('orders_')).sort(),
+      ['orders_distinct_task', 'orders_pending_start', 'orders_video_expiry']);
+    await assert.rejects(database.prepare("INSERT INTO orders (id) VALUES ('order-1')").run(), /UNIQUE/);
+    await assert.rejects(database.prepare("UPDATE orders SET generation_task_id='task-3' WHERE id='order-2'").run(), /UNIQUE/);
+    assert.deepEqual((await database.prepare(select).all()).results, original);
+    assert.deepEqual(calls, []);
+  } finally { await worker.dispose(); }
 });
