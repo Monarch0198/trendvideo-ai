@@ -6,16 +6,16 @@ const ALLOWED_RESOLUTIONS = new Set(["480p", "720p"]);
 
 const PRICES = {
   standard: {
-    "5-480p": 39, "5-720p": 59,
-    "8-480p": 59, "8-720p": 79,
-    "10-480p": 69, "10-720p": 89,
-    "12-480p": 89, "12-720p": 99
+    "5-480p": 29, "5-720p": 49,
+    "8-480p": 49, "8-720p": 69,
+    "10-480p": 59, "10-720p": 79,
+    "12-480p": 69, "12-720p": 89
   },
   custom: {
-    "5-480p": 39, "5-720p": 59,
-    "8-480p": 59, "8-720p": 79,
-    "10-480p": 69, "10-720p": 89,
-    "12-480p": 89, "12-720p": 99
+    "5-480p": 49, "5-720p": 89,
+    "8-480p": 79, "8-720p": 139,
+    "10-480p": 99, "10-720p": 169,
+    "12-480p": 119, "12-720p": 199
   },
   animate: {
     "5-480p": 19, "5-720p": 29,
@@ -24,6 +24,13 @@ const PRICES = {
     "12-480p": 49, "12-720p": 59
   }
 };
+
+// The saved order mode fixes the model before payment. Only premium (custom)
+// orders may use two reference photos; cheap tariffs never select Seedance 2.
+function validPricingImages(mode, count) {
+  return Object.hasOwn(PRICES, mode) &&
+    Number.isInteger(count) && (count === 1 || (mode === "custom" && count === 2));
+}
 
 const SITE_ORIGINS = new Set([
   "https://trendvideo-ai.ru",
@@ -123,7 +130,7 @@ async function createOrder(request, env) {
     return json({ error: "Укажите правильный email" }, 400, origin);
   }
 
-  if (!PRICES[mode]) {
+  if (!Object.hasOwn(PRICES, mode)) {
     return json({ error: "Неизвестный режим видео" }, 400, origin);
   }
 
@@ -143,6 +150,13 @@ async function createOrder(request, env) {
 
   if (!price) {
     return json({ error: "Не удалось рассчитать стоимость" }, 400, origin);
+  }
+
+  if (!validPricingImages(mode, body.imageCount)) {
+    return json({ error: "Проверьте количество фотографий и тариф. Обновите страницу, если используется старая версия сайта." }, 400, origin);
+  }
+  if (body.expectedPriceRubles !== price) {
+    return json({ error: "Цена изменилась. Обновите страницу и проверьте новую стоимость.", amountRubles: price }, 409, origin);
   }
 
   const orderId = crypto.randomUUID();
@@ -284,7 +298,7 @@ async function createTestOrder(request, env) {
     return json({ error: "Укажите правильный email" }, 400, origin);
   }
 
-  if (!PRICES[mode] ||
+  if (!Object.hasOwn(PRICES, mode) ||
       !ALLOWED_DURATIONS.has(duration) ||
       !ALLOWED_RESOLUTIONS.has(resolution) ||
       !prompt || prompt.length > 5000) {
@@ -360,7 +374,7 @@ async function validateGeneration(request, env) {
   const prompt = String(body.prompt || "").trim();
   const images = Array.isArray(body.images) ? body.images : [];
 
-  if (!PRICES[mode]) {
+  if (!Object.hasOwn(PRICES, mode)) {
     return json({ error: "Неизвестный режим видео" }, 400, origin);
   }
 
@@ -376,8 +390,8 @@ async function validateGeneration(request, env) {
     return json({ error: "Проверьте описание видео" }, 400, origin);
   }
 
-  if (images.length < 1 || images.length > 2) {
-    return json({ error: "Нужно от одной до двух фотографий" }, 400, origin);
+  if (!validPricingImages(mode, images.length)) {
+    return json({ error: "Для двух фотографий нужен премиум-тариф. Проверьте параметры заказа." }, 400, origin);
   }
 
   for (const image of images) {
@@ -592,10 +606,13 @@ async function startGeneration(request, env) {
 
   const images = Array.isArray(body.images) ? body.images : [];
 
-  if (images.length < 1 || images.length > 2) {
-    return json({
-      error: "Загрузите одну или две фотографии"
-    }, 400, origin);
+  if (!validPricingImages(order.video_mode, images.length)) {
+    return json({ error: "Количество фотографий не соответствует оплаченному тарифу." }, 400, origin);
+  }
+  const requiredPrice = PRICES[order.video_mode][`${order.duration}-${order.resolution}`];
+  const paidKopecks = Number(order.amount_kopecks);
+  if (!requiredPrice || !Number.isSafeInteger(paidKopecks) || paidKopecks < requiredPrice * 100) {
+    return json({ error: "Стоимость заказа не соответствует тарифу генерации. Обратитесь в поддержку." }, 409, origin);
   }
 
   for (const image of images) {
@@ -666,8 +683,7 @@ async function startGeneration(request, env) {
     uploadedImages.push(imageUrl);
   }
 
-  const useSeedance2 =
-    order.video_mode === "custom" || uploadedImages.length === 2;
+  const useSeedance2 = order.video_mode === "custom";
 
   const model = useSeedance2
     ? "seedance-2.0-fast"
