@@ -1,3 +1,5 @@
+import { epochSeconds } from "./sql-time.mjs";
+import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 
 const MAX_IMAGE_DATA_LENGTH = 5_000_000;
@@ -88,6 +90,31 @@ function makeToken() {
 }
 
 
+// This switch stops new paid jobs independently of checkout and callbacks.
+function generationEnabled(env) {
+  return env.PAID_GENERATION_ENABLED === "true" && Boolean(env.MIXMEDIA_API_KEY);
+}
+
+function checkoutSettings(env) {
+  const login = env.ROBOKASSA_MERCHANT_LOGIN;
+  const test = env.ROBOKASSA_MODE !== "live";
+  const password1 = test ? env.ROBOKASSA_TEST_PASSWORD_1 : env.ROBOKASSA_PASSWORD_1;
+  const password2 = test ? env.ROBOKASSA_TEST_PASSWORD_2 : env.ROBOKASSA_PASSWORD_2;
+  const available = Boolean(env.DB && login && password1 && password2 &&
+    (test || (generationEnabled(env) && password1 !== env.ROBOKASSA_TEST_PASSWORD_1 &&
+      password2 !== env.ROBOKASSA_TEST_PASSWORD_2)));
+  return { login, password1, test, available };
+}
+
+function checkoutConfig(request, env) {
+  const origin = getOrigin(request);
+  if (request.method !== "GET" || !validOrigin(request)) {
+    return json({ error: "Недопустимый запрос" }, 403, origin);
+  }
+  const { test, available } = checkoutSettings(env);
+  return json({ test, available }, 200, origin);
+}
+
 async function createOrder(request, env) {
   const origin = getOrigin(request);
 
@@ -103,14 +130,10 @@ async function createOrder(request, env) {
     return json({ error: "База данных не подключена" }, 500, origin);
   }
 
-  const login = env.ROBOKASSA_MERCHANT_LOGIN;
-  const password1 = env.ROBOKASSA_TEST_PASSWORD_1;
-  const password2 = env.ROBOKASSA_TEST_PASSWORD_2;
-
-  if (!login || !password1 || !password2) {
-    return json({
-      error: "Тестовая оплата Robokassa не настроена"
-    }, 503, origin);
+  const { login, password1, test, available } = checkoutSettings(env);
+  const provider = test ? "robokassa_test" : "robokassa";
+  if (!available) {
+    return json({ error: "Оплата временно недоступна. Попробуйте позже." }, 503, origin);
   }
 
   let body;
@@ -120,6 +143,23 @@ async function createOrder(request, env) {
     return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
+  const recovery = body?.recovery === true;
+  if (!body || (!test && (!recovery || typeof body.prompt !== "string" || !body.prompt.trim()))) {
+    return json({ error: "Обновите страницу и проверьте описание заказа." }, 400, origin);
+  }
+  // Legacy pages can only create test invoices. A stale page must never
+  // silently switch the customer from a test invoice to a real one.
+  if ((body.expectedTest !== undefined && body.expectedTest !== test) ||
+      (!test && (body.expectedTest !== false || body.confirmLive !== true))) {
+    return json({ error: "Проверьте режим оплаты. Обновите страницу и подтвердите сумму." }, 409, origin);
+  }
+  // A UUID is a public order number, never an access credential. Reuse the
+  // orders primary key for idempotency across concurrent copies of a request.
+  if ((!test || body.checkoutId !== undefined) &&
+      (typeof body.checkoutId !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(body.checkoutId))) {
+    return json({ error: "Обновите страницу перед оплатой." }, 400, origin);
+  }
   const email = String(body.email || "").trim().toLowerCase();
   const mode = String(body.mode || "standard");
   const duration = Number(body.duration);
@@ -159,23 +199,57 @@ async function createOrder(request, env) {
     return json({ error: "Цена изменилась. Обновите страницу и проверьте новую стоимость.", amountRubles: price }, 409, origin);
   }
 
-  const orderId = crypto.randomUUID();
+  const orderId = body.checkoutId ?? crypto.randomUUID();
   const accessToken = makeToken();
   const tokenHash = hash(accessToken);
   const amountKopecks = price * 100;
 
-  let invoiceId = randomInt(100000000, 999999999);
-  let attempts = 0;
+  let invoiceId;
+  try {
+    await env.DB.prepare(`
+      INSERT INTO users (id, email, created_at)
+      VALUES (?, ?, datetime('now'))
+      ON CONFLICT DO NOTHING
+    `).bind(crypto.randomUUID(), email).run();
 
-  while (attempts < 5) {
-    const exists = await env.DB.prepare(
-      "SELECT id FROM orders WHERE provider_payment_id = ?"
-    ).bind(String(invoiceId)).first();
-
-    if (!exists) break;
-
-    invoiceId = randomInt(100000000, 999999999);
-    attempts++;
+    const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+    if (!user?.id) throw new Error("Missing user");
+    // The unique index arbitrates concurrent invoice reservations. Never
+    // retry an ambiguous write or return a new link for a repeated order.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      invoiceId = String(randomInt(100000000, 1000000000));
+      try {
+        await env.DB.batch([
+          env.DB.prepare(`
+            INSERT OR ABORT INTO orders
+            (id, user_id, amount_kopecks, status, created_at, updated_at,
+             email, video_mode, duration, resolution, prompt, payment_provider,
+             provider_payment_id, photo_count, photo_key_until)
+            VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
+                    ?, ?, ?, ?, ?, ?, ?, ?, unixepoch() + 86400)
+          `).bind(
+            orderId, user.id, amountKopecks, email, mode, duration, resolution,
+            prompt, provider, invoiceId, body.imageCount
+          ),
+          env.DB.prepare(`
+            INSERT INTO order_access_tokens
+            (id, order_id, token_hash, expires_at, created_at)
+            VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
+          `).bind(crypto.randomUUID(), orderId, tokenHash)
+        ]);
+        break;
+      } catch (error) {
+        const existing = await env.DB.prepare("SELECT 1 FROM orders WHERE id = ?").bind(orderId).first();
+        if (existing) {
+          return json({ error: "Заказ уже создан. Проверьте его статус перед оплатой." }, 409, origin);
+        }
+        if (attempt === 4 || !/UNIQUE constraint failed: orders[.]provider_payment_id\b/.test(error.message)) {
+          throw error;
+        }
+      }
+    }
+  } catch {
+    return json({ error: "Не удалось создать заказ" }, 500, origin);
   }
 
   const amount = price.toFixed(2);
@@ -183,7 +257,7 @@ async function createOrder(request, env) {
     `${login}:${amount}:${invoiceId}:${password1}`
   );
   const description = encodeURIComponent(
-    "Тестовый заказ TrendVideo AI " + invoiceId
+    (test ? "Тестовый заказ TrendVideo AI " : "Заказ TrendVideo AI ") + invoiceId
   );
 
   const paymentUrl =
@@ -194,71 +268,19 @@ async function createOrder(request, env) {
     `&Description=${description}` +
     `&SignatureValue=${signature}` +
     `&Email=${encodeURIComponent(email)}` +
-    "&IsTest=1" +
+    (test ? "&IsTest=1" : "") +
     "&Culture=ru";
 
-  try {
-  await env.DB.prepare(`
-  INSERT INTO users (id, email, created_at)
-  VALUES (?, ?, datetime('now'))
-  ON CONFLICT DO NOTHING
-`).bind(crypto.randomUUID(), email).run();
-
-const userResult = await env.DB.prepare(
-  "SELECT id FROM users WHERE email = ?"
-).bind(email).first();
-
-if (!userResult || !userResult.id) {
-  throw new Error('Не удалось найти или создать пользователя');
-}
-
-const userId = userResult.id;
-
-await env.DB.batch([
-  env.DB.prepare(`
-    INSERT INTO orders
-    (id, user_id, amount_kopecks, status, created_at, updated_at,
-     email, video_mode, duration, resolution, prompt,
-     payment_provider, provider_payment_id)
-    VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
-            ?, ?, ?, ?, ?, 'robokassa_test', ?)
-  `).bind(
+  const response = json({
     orderId,
-    userId,
-    amountKopecks,
-    email,
-    mode,
-    duration,
-    resolution,
-    prompt,
-    String(invoiceId)
-  ),
-
-  env.DB.prepare(`
-    INSERT INTO order_access_tokens
-    (id, order_id, token_hash, expires_at, created_at)
-    VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
-  `).bind(
-    crypto.randomUUID(),
-    orderId,
-    tokenHash
-  )
-]);
-  } catch {
-    return json({
-      error: "Не удалось создать заказ"
-    }, 500, origin);
-  }
-
-  return json({
-    orderId,
-    accessToken,
+    ...(recovery ? {} : { accessToken }),
     amountRubles: price,
     amountKopecks,
     paymentUrl,
     status: "created",
-    test: true
+    test
   }, 200, origin);
+  return recovery ? rememberOrder(response, orderId, accessToken) : response;
 }
 
 async function createTestOrder(request, env) {
@@ -422,31 +444,39 @@ async function getOrder(request, env) {
   const id = url.searchParams.get("id");
   // Older cached clients used a query parameter. New requests keep the
   // order credential out of URLs and access logs.
-  const authorization = request.headers.get("Authorization");
-  const token = authorization
-    ? /^Bearer (\S+)$/i.exec(authorization)?.[1]
-    : url.searchParams.get("token");
+  if (request.method !== "GET" || !validOrigin(request)) {
+    return json({ error: "Недопустимый запрос" }, 403, origin);
+  }
+  const token = credential(request, id, url.searchParams.get("token"));
 
   if (!id || !token) return json({ error: "Не указан заказ или ключ доступа" }, 400, origin);
 
   const access = await env.DB.prepare(`
-    SELECT order_id FROM order_access_tokens
+    SELECT ${epochSeconds("expires_at")} - unixepoch() AS remaining FROM order_access_tokens
     WHERE order_id = ? AND token_hash = ?
-      AND expires_at > datetime('now')
+      AND ${epochSeconds("expires_at")} > unixepoch()
   `).bind(id, hash(token)).first();
 
   if (!access) return json({ error: "Заказ не найден или срок доступа истёк" }, 403, origin);
 
   const order = await env.DB.prepare(`
     SELECT id, amount_kopecks, status, video_mode, duration,
-           resolution, generation_task_id
+           resolution, generation_task_id, payment_provider, photo_count,
+           generation_started_at, generation_phase
     FROM orders WHERE id = ?
   `).bind(id).first();
 
   if (!order) return json({ error: "Заказ не найден" }, 404, origin);
 
-  return json({
+  const response = json({
     orderId: order.id,
+    test: ["robokassa_test", "test"].includes(order.payment_provider),
+    generationEnabled: generationEnabled(env),
+    canStart: generationEnabled(env) && order.payment_provider === "robokassa" && order.status === "paid" &&
+      order.generation_task_id === null,
+    photoCount: order.photo_count,
+    generationStartedAt: order.generation_started_at,
+    generationPhase: order.generation_phase,
     amountKopecks: order.amount_kopecks,
     amountRubles: order.amount_kopecks / 100,
     status: order.status,
@@ -454,6 +484,33 @@ async function getOrder(request, env) {
     duration: order.duration,
     resolution: order.resolution,
     requestId: order.generation_task_id
+  }, 200, origin);
+  // Upgrade a legacy sessionStorage client without extending its database TTL.
+  return request.headers.has("Authorization")
+    ? rememberOrder(response, id, token, access.remaining)
+    : response;
+}
+
+async function orderPhotoKey(request, env) {
+  const origin = getOrigin(request);
+  if (request.method !== "POST" || !validOrigin(request) || !env.DB) {
+    return json({ error: "Недопустимый запрос" }, 403, origin);
+  }
+  const { orderId } = await request.json().catch(() => null) ?? {};
+  const token = credential(request, orderId);
+  if (!token || typeof orderId !== "string") {
+    return json({ error: "Для восстановления заказа разрешите cookie." }, 403, origin);
+  }
+  const order = await env.DB.prepare(`
+    SELECT o.photo_key_until, o.photo_count FROM orders AS o
+    JOIN order_access_tokens AS a ON a.order_id = o.id
+    WHERE o.id = ? AND a.token_hash = ? AND ${epochSeconds("a.expires_at")} > unixepoch()
+      AND o.photo_key_until > unixepoch() AND o.generation_task_id IS NULL
+      AND (o.status = 'created' OR (o.status = 'paid' AND o.payment_provider = 'robokassa'))
+  `).bind(orderId, hash(token)).first();
+  if (!order) return json({ error: "Фотографии недоступны" }, 403, origin);
+  return json({
+    key: photoKey(token, orderId), expiresAt: order.photo_key_until * 1000, count: order.photo_count
   }, 200, origin);
 }
 
@@ -476,23 +533,30 @@ async function robokassaResult(request, env) {
     return plain("Bad request", 400);
   }
 
-  const order = await env.DB.prepare(`
+  // Refuse ambiguous notifications even during a partial migration.
+  const { results } = await env.DB.prepare(`
     SELECT id, amount_kopecks, status, payment_provider
     FROM orders
-    WHERE provider_payment_id = ?
-  `).bind(invoiceId).first();
+    WHERE provider_payment_id = ? AND provider_payment_id <> ''
+    LIMIT 2
+  `).bind(invoiceId).all();
+  if (results.length > 1) return plain("Ambiguous invoice", 409);
+  const order = results[0];
 
   if (!order) {
     return plain("Order not found", 404);
   }
 
+  if (!["robokassa", "robokassa_test"].includes(order.payment_provider)) {
+    return plain("Unknown payment provider", 400);
+  }
   const isTest = order.payment_provider === "robokassa_test";
 
   const password2 = isTest
     ? env.ROBOKASSA_TEST_PASSWORD_2
     : env.ROBOKASSA_PASSWORD_2;
 
-  if (!password2) {
+  if (!password2 || (!isTest && password2 === env.ROBOKASSA_TEST_PASSWORD_2)) {
     return plain("Payment password not configured", 503);
   }
 
@@ -514,21 +578,17 @@ async function robokassaResult(request, env) {
   const eventId = `robokassa-${invoiceId}`;
 
   try {
-    await env.DB.prepare(`
-      INSERT OR IGNORE INTO payment_events
-      (id, provider, provider_event_id, status, created_at)
-      VALUES (?, 'robokassa', ?, 'paid', datetime('now'))
-    `).bind(crypto.randomUUID(), eventId).run();
-
-    await env.DB.prepare(`
-      UPDATE orders
-      SET status = CASE
-        WHEN status = 'created' THEN 'paid'
-        ELSE status
-      END,
-      updated_at = datetime('now')
-      WHERE id = ?
-    `).bind(order.id).run();
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT OR IGNORE INTO payment_events
+        (id, provider, provider_event_id, status, created_at)
+        VALUES (?, 'robokassa', ?, 'paid', datetime('now'))
+      `).bind(crypto.randomUUID(), eventId),
+      env.DB.prepare(`
+        UPDATE orders SET status = 'paid', updated_at = datetime('now')
+        WHERE id = ? AND status = 'created'
+      `).bind(order.id)
+    ]);
   } catch {
     return plain("Database error", 500);
   }
@@ -571,10 +631,6 @@ async function startGeneration(request, env) {
     return json({ error: "Метод не поддерживается" }, 405, origin);
   }
 
-  if (!env.MIXMEDIA_API_KEY) {
-    return json({ error: "Сервис генерации не настроен" }, 503, origin);
-  }
-
   if (!env.DB) {
     return json({ error: "База данных не подключена" }, 503, origin);
   }
@@ -586,7 +642,8 @@ async function startGeneration(request, env) {
     return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
-  const { orderId, accessToken } = body ?? {};
+  const orderId = body?.orderId;
+  const accessToken = credential(request, orderId, body?.accessToken);
   if (typeof orderId !== "string" || !orderId || typeof accessToken !== "string" || !accessToken) {
     return json({ error: "Нет данных заказа" }, 400, origin);
   }
@@ -594,7 +651,7 @@ async function startGeneration(request, env) {
   const access = await env.DB.prepare(`
     SELECT order_id FROM order_access_tokens
     WHERE order_id = ? AND token_hash = ?
-      AND expires_at > datetime('now')
+      AND ${epochSeconds("expires_at")} > unixepoch()
   `).bind(orderId, hash(accessToken)).first();
 
   if (!access) {
@@ -603,7 +660,7 @@ async function startGeneration(request, env) {
 
   const order = await env.DB.prepare(`
     SELECT status, generation_task_id, payment_provider, video_mode,
-           amount_kopecks, duration, resolution, prompt
+           amount_kopecks, duration, resolution, prompt, photo_count
     FROM orders WHERE id = ?
   `).bind(orderId).first();
 
@@ -633,9 +690,14 @@ async function startGeneration(request, env) {
     }, 402, origin);
   }
 
+  if (!generationEnabled(env)) {
+    return json({ status: "GENERATION_PAUSED", error: "Запуск временно приостановлен. Заказ оплачен." }, 503, origin);
+  }
+
   const images = Array.isArray(body.images) ? body.images : [];
 
-  if (!validPricingImages(order.video_mode, images.length)) {
+  if (!validPricingImages(order.video_mode, images.length) ||
+      (order.photo_count != null && images.length !== order.photo_count)) {
     return json({ error: "Количество фотографий не соответствует оплаченному тарифу." }, 400, origin);
   }
   const requiredPrice = PRICES[order.video_mode][`${order.duration}-${order.resolution}`];
@@ -656,7 +718,7 @@ async function startGeneration(request, env) {
     }
   }
 
-  const prompt = String(body.prompt || order.prompt || "").trim();
+  const prompt = String(order.prompt || body.prompt || "").trim();
 
   if (!prompt || prompt.length > 5000) {
     return json({
@@ -667,17 +729,20 @@ async function startGeneration(request, env) {
   // Claim the paid order atomically before any external request.
   // Reuse the existing 'generating' status; a null task ID means submission
   // is pending or uncertain. Only this request may initiate a paid task.
+  const attempt = crypto.randomUUID();
   const claim = await env.DB.prepare(`
     UPDATE orders
-    SET status = 'generating', updated_at = datetime('now')
+    SET status = 'generating', updated_at = datetime('now'),
+        generation_attempt_id = ?, generation_phase = 'preparing',
+        generation_started_at = datetime('now'), submission_started_at = NULL
     WHERE id = ? AND status = 'paid'
       AND generation_task_id IS NULL AND payment_provider = 'robokassa'
       AND amount_kopecks = ? AND video_mode = ? AND duration = ? AND resolution = ?
       AND EXISTS (
         SELECT 1 FROM order_access_tokens
-        WHERE order_id = orders.id AND token_hash = ? AND expires_at > datetime('now')
+        WHERE order_id = orders.id AND token_hash = ? AND ${epochSeconds("expires_at")} > unixepoch()
       )
-  `).bind(orderId, paidKopecks, order.video_mode, order.duration, order.resolution, hash(accessToken)).run();
+  `).bind(attempt, orderId, paidKopecks, order.video_mode, order.duration, order.resolution, hash(accessToken)).run();
 
   if (claim.meta?.changes !== 1) return pendingStart(origin);
 
@@ -738,6 +803,14 @@ async function startGeneration(request, env) {
 
     // Once a submission is attempted, never automatically release the claim:
     // a timeout or ambiguous provider response may hide an accepted paid job.
+    // Commit the irreversible boundary before making the paid request.
+    // A worker resumed after manual reconciliation must not submit or unlock.
+    const transition = await env.DB.prepare(`
+      UPDATE orders SET generation_phase = 'submitting', submission_started_at = datetime('now')
+      WHERE id = ? AND generation_attempt_id = ? AND generation_phase = 'preparing'
+        AND status = 'generating' AND generation_task_id IS NULL
+    `).bind(orderId, attempt).run();
+    if (transition.meta?.changes !== 1) return pendingStart(origin);
     submissionAttempted = true;
     const createData = await mixMedia("jobs/createTask", env.MIXMEDIA_API_KEY, {
       method: "POST",
@@ -752,10 +825,12 @@ async function startGeneration(request, env) {
     try {
       const saved = await env.DB.prepare(`
         UPDATE orders
-        SET generation_task_id = ?, updated_at = datetime('now')
+        SET generation_task_id = ?, generation_phase = 'linked',
+            photo_key_until = NULL, updated_at = datetime('now')
         WHERE id = ? AND status = 'generating'
-          AND generation_task_id IS NULL
-      `).bind(taskId, orderId).run();
+          AND generation_task_id IS NULL AND generation_attempt_id = ?
+          AND generation_phase = 'submitting'
+      `).bind(taskId, orderId, attempt).run();
       if (saved.meta?.changes !== 1) {
         throw new Error("Generation task was not saved");
       }
@@ -778,10 +853,12 @@ async function startGeneration(request, env) {
     try {
       const released = await env.DB.prepare(`
         UPDATE orders
-        SET status = 'paid', updated_at = datetime('now')
+        SET status = 'paid', updated_at = datetime('now'),
+            generation_phase = NULL, generation_attempt_id = NULL, generation_started_at = NULL
         WHERE id = ? AND status = 'generating'
-          AND generation_task_id IS NULL
-      `).bind(orderId).run();
+          AND generation_task_id IS NULL AND generation_attempt_id = ?
+          AND generation_phase = 'preparing' AND submission_started_at IS NULL
+      `).bind(orderId, attempt).run();
       if (released.meta?.changes !== 1) return pendingStart(origin, 503);
     } catch {
       return pendingStart(origin, 503);
@@ -794,13 +871,13 @@ async function startGeneration(request, env) {
 }
 
 // A late poll must not overwrite a terminal result or report a stale transition.
-async function finishGeneration(db, orderId, order, status) {
-  if (order.status === status) return true;
+async function finishGeneration(db, orderId, order, status, videoUrl = null) {
   const saved = await db.prepare(`
     UPDATE orders
-    SET status = ?, updated_at = datetime('now')
-    WHERE id = ? AND status = 'generating' AND generation_task_id = ?
-  `).bind(status, orderId, order.generation_task_id).run();
+    SET status = ?, updated_at = datetime('now'), video_url = ?,
+        video_url_until = CASE WHEN ? IS NULL THEN NULL ELSE unixepoch() + 86400 END
+    WHERE id = ? AND (status = 'generating' OR status = ?) AND generation_task_id = ?
+  `).bind(status, videoUrl, videoUrl, orderId, status, order.generation_task_id).run();
   if (saved.meta?.changes === 1) return true;
   const current = await db.prepare(`
     SELECT status FROM orders WHERE id = ? AND generation_task_id = ?
@@ -826,21 +903,20 @@ async function generationStatus(request, env) {
     return json({ error: "Неверный формат данных" }, 400, origin);
   }
 
-  const { orderId, accessToken } = body ?? {};
+  const orderId = body?.orderId;
+  const accessToken = credential(request, orderId, body?.accessToken);
   if (typeof orderId !== "string" || !orderId || typeof accessToken !== "string" || !accessToken) {
     return json({ error: "Нет данных заказа" }, 400, origin);
   }
 
-  if (!env.DB || !env.MIXMEDIA_API_KEY) {
-    return json({
-      error: "Сервис генерации не настроен"
-    }, 503, origin);
+  if (!env.DB) {
+    return json({ error: "База данных не подключена" }, 503, origin);
   }
 
   const access = await env.DB.prepare(`
     SELECT order_id FROM order_access_tokens
     WHERE order_id = ? AND token_hash = ?
-      AND expires_at > datetime('now')
+      AND ${epochSeconds("expires_at")} > unixepoch()
   `).bind(orderId, hash(accessToken)).first();
 
   if (!access) {
@@ -848,7 +924,8 @@ async function generationStatus(request, env) {
   }
 
   const order = await env.DB.prepare(`
-    SELECT status, generation_task_id
+    SELECT status, generation_task_id,
+           CASE WHEN video_url_until > unixepoch() THEN video_url END AS video_url
     FROM orders WHERE id = ?
   `).bind(orderId).first();
 
@@ -862,6 +939,10 @@ async function generationStatus(request, env) {
     }, 404, origin);
   }
 
+  if (body.preferSaved === true && order.status === "completed" && httpsUrl(order.video_url)) {
+    return json({ status: "COMPLETED", videoUrl: order.video_url }, 200, origin);
+  }
+  if (!env.MIXMEDIA_API_KEY) return json({ error: "Сервис недоступен" }, 503, origin);
   let data;
   try {
     data = await mixMedia(
@@ -873,6 +954,9 @@ async function generationStatus(request, env) {
   }
 
   const task = data.data || data;
+  if (task.taskId != null && task.taskId !== order.generation_task_id) {
+    return json({ error: "Сервис вернул другое задание. Обратитесь в поддержку." }, 502, origin);
+  }
   const state = String(task.state || task.status || "").toLowerCase();
 
   if (state === "fail" || state === "failed" || state === "failure") {
@@ -907,13 +991,13 @@ async function generationStatus(request, env) {
       task.videoUrl ||
       task.video_url;
 
-    if (typeof videoUrl !== "string" || !/^https:\/\//i.test(videoUrl)) {
+    if (!httpsUrl(videoUrl)) {
       return json({
         status: "IN_PROGRESS"
       }, 200, origin);
     }
 
-    if (!await finishGeneration(env.DB, orderId, order, "completed")) {
+    if (!await finishGeneration(env.DB, orderId, order, "completed", videoUrl)) {
       return json({ error: "Статус заказа изменился. Обновите страницу." }, 409, origin);
     }
 
@@ -943,6 +1027,10 @@ async function sendSupportMessage(request, env) {
 
   const email = String(body.email || "").trim();
   const message = String(body.message || "").trim();
+  const orderNumber = String(body.order || "").trim();
+  if (orderNumber && !/^[a-zA-Z0-9_-]{1,100}$/.test(orderNumber)) {
+    return json({ error: "Проверьте номер заказа" }, 400, origin);
+  }
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !message || message.length > 5000) {
     return json({ error: "Проверьте email и текст сообщения" }, 400, origin);
@@ -959,12 +1047,12 @@ async function sendSupportMessage(request, env) {
       to: ["trendvideo.support@gmail.com"],
       reply_to: email,
       subject: "Сообщение поддержки TrendVideo AI",
-      text: message
+      text: orderNumber ? `Номер заказа: ${orderNumber}\n\n${message}` : message
     })
   });
 
   if (!response.ok) return json({ error: "Не удалось отправить сообщение" }, 502, origin);
-  return json({ success: true }, 200, origin);
+  return json({ success: true, ok: true }, 200, origin);
 }
 
 export default {
@@ -985,7 +1073,9 @@ export default {
 
     try {
       if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
+      if (path === "/api/checkout-config") return checkoutConfig(request, env);
       if (path === "/api/create-order") return await createOrder(request, env);
+      if (path === "/api/order-photo-key") return await orderPhotoKey(request, env);
       if (path === "/api/order") return await getOrder(request, env);
       if (path === "/api/test-order") return await createTestOrder(request, env);
       if (path === "/api/validate-generation") return await validateGeneration(request, env);

@@ -53,23 +53,20 @@
     <p class="muted">Здесь будет отображаться информация о создании вашего AI-видео.</p>
 
     <div class="status" id="status">
-      <strong>Тестовый режим</strong><br>
-      Страница заказа подготовлена. Создание видео и оплата пока не подключены.
+      Проверяем доступ к заказу…
     </div>
 
     <p>Номер заказа:</p>
     <div class="number" id="orderNumber">Пока не создан</div>
 
+    <div id="result" style="display:none">
+      <video id="videoResult" controls playsinline style="width:100%"></video>
+      <a id="downloadVideo" target="_blank" rel="noopener noreferrer">Скачать видео</a>
+    </div>
     <a class="back" href="/">← Вернуться на главную</a>
   </main>
 
-  <script>
-    const params = new URLSearchParams(location.search);
-    const orderId = params.get("id");
-
-    if (orderId) {
-      document.getElementById("orderNumber").textContent = orderId;
-    }
-  </script>
+  <script src="./order-store.js"></script>
+  <script src="./payment-flow.js"></script>
 </body>
 </html>
