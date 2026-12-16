@@ -19,3 +19,14 @@ test('only exact private sender and chat may request commands',()=>{
  assert.equal(authorizedCommand({...update,message:{...update.message,chat:{type:'group',id:123}}},'123'),null);
  assert.equal(authorizedCommand({...update,message:{...update.message,text:'/pay'}},'123'),null);
 });
+
+test('financial estimate rounds fractional kopecks up and reports losses', () => {
+  const settings = { MIXMEDIA_USD_RUB: '95', MONITOR_FEE_PERCENT: '4', MONITOR_TAX_PERCENT: '4' };
+  assert.deepEqual(estimate(26900, 19530, settings), { generation: 18554, deductions: 2152, margin: 6194 });
+  assert.deepEqual(estimate(26900, 19530, { ...settings, MIXMEDIA_USD_RUB: '130' }),
+    { generation: 25389, deductions: 2152, margin: -641 });
+  for (const invalid of [{ MIXMEDIA_USD_RUB: '0' }, { MONITOR_FEE_PERCENT: '-1' },
+    { MONITOR_TAX_PERCENT: '97' }, { MONITOR_TAX_PERCENT: '' }]) {
+    assert.equal(estimate(26900, 19530, { ...settings, ...invalid }), null);
+  }
+});

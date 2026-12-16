@@ -69,6 +69,8 @@ def main(mobile=False):
             return route.fulfill(json={'status': 'IN_QUEUE', 'requestId': 'mock-task'})
         if path == '/api/generation-status':
             polls.append(req.post_data_json)
+            if state.get('video_expired'):
+                return route.fulfill(json={'status': 'VIDEO_EXPIRED'})
             state.update(status='completed')
             return route.fulfill(json={'status': 'COMPLETED', 'videoUrl': 'https://video.invalid/ready.mp4'})
         errors.append(path)
@@ -211,6 +213,24 @@ def main(mobile=False):
         page.locator('#status button').click()
         page.get_by_text('Проверить статус').wait_for()
         assert len(submissions) == 1 and len(polls) == 2
+        state.update(status='completed', requestId='mock-task', video_expired=True)
+        for path in ['/', '/order.html?id=' + order_id]:
+            page.goto(SITE + path)
+            page.get_by_text('Срок доступности видео истёк', exact=False).wait_for()
+            assert page.locator('#result').is_hidden()
+            assert page.locator('#videoResult').get_attribute('src') is None
+            assert page.locator('#downloadVideo').get_attribute('href') is None
+            assert not page.locator('#status button').count()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        assert len(submissions) == len(invoices) == 1
+        state.pop('video_expired')
+        page.locator('a.back').click()
+        page.locator('#downloadVideo').wait_for()
+        assert '24 час' in page.locator('#status').inner_text()
+        page.locator('.tv-order-list a').click()
+        page.locator('#downloadVideo').wait_for()
+        assert page.url.endswith('/order.html?id=' + order_id)
+        assert '24 час' in page.locator('#status').inner_text()
         state.update(status='failed', requestId='old-failure', canRetry=True)
         page.goto(SITE)
         page.get_by_role('button', name='Повторить один раз бесплатно вместо возврата').click()

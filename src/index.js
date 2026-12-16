@@ -468,6 +468,10 @@ async function validateGeneration(request, env) {
   }, 200, origin);
 }
 
+// A blank support reference cannot confirm a technical failure. Apply the
+// same condition when showing the retry and when claiming it atomically.
+const verifiedTicket = "length(trim(technical_ticket, char(9,10,11,12,13,32,160))) > 0";
+
 async function getOrder(request, env) {
   const origin = getOrigin(request);
   const url = new URL(request.url);
@@ -501,7 +505,7 @@ async function getOrder(request, env) {
   const canRetry = order.status === 'failed' && order.payment_provider === 'robokassa' &&
     generationEnabled(env) && Boolean(await env.DB.prepare(`
       SELECT 1 FROM mm_tasks WHERE order_id=? AND task=? AND refund_verified IS NOT NULL
-       AND length(technical_ticket)>0 AND retry_attempt IS NULL
+       AND ${verifiedTicket} AND retry_attempt IS NULL
        AND NOT EXISTS (SELECT 1 FROM mm_tasks WHERE order_id=? AND retry_attempt IS NOT NULL)
     `).bind(id,order.generation_task_id,id).first());
   const response = json({
@@ -603,12 +607,12 @@ async function robokassaResult(request, env) {
     return plain("Bad signature", 403);
   }
 
-  const paidKopecks = Math.round(Number(outSum) * 100);
-
-  if (
-    !Number.isFinite(paidKopecks) ||
-    paidKopecks !== order.amount_kopecks
-  ) {
+  // Robokassa may pad the decimal part with zeroes. Never round a
+  // different signed amount to the invoice price.
+  const amount = /^(\d+)(?:\.(\d{1,2})0*)?$/.exec(outSum);
+  if (!amount) return plain("Wrong amount", 400);
+  const paidKopecks = Number(amount[1] + (amount[2] || "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(paidKopecks) || paidKopecks !== order.amount_kopecks) {
     return plain("Wrong amount", 400);
   }
 
@@ -781,7 +785,7 @@ async function startGeneration(request, env) {
         ${retry ? ', generation_task_id=NULL' : ''}
     WHERE id=? AND ${retry ? `status='failed' AND generation_task_id=?
         AND EXISTS(SELECT 1 FROM mm_tasks WHERE order_id=orders.id AND task=orders.generation_task_id
-          AND refund_verified IS NOT NULL AND length(technical_ticket)>0 AND retry_attempt IS NULL)
+          AND refund_verified IS NOT NULL AND ${verifiedTicket} AND retry_attempt IS NULL)
         AND NOT EXISTS(SELECT 1 FROM mm_tasks WHERE order_id=orders.id AND retry_attempt IS NOT NULL)`
         : "status='paid' AND generation_task_id IS NULL"}
       AND payment_provider='robokassa' AND amount_kopecks=? AND video_mode=? AND duration=? AND resolution=?
@@ -957,8 +961,8 @@ async function finishGeneration(db, orderId, order, status, videoUrl = null) {
     UPDATE orders
     SET status = ?, updated_at = datetime('now'), video_url = ?,
         video_url_until = CASE WHEN ? IS NULL THEN NULL ELSE unixepoch() + 86400 END
-    WHERE id = ? AND (status = 'generating' OR status = ?) AND generation_task_id = ?
-  `).bind(status, videoUrl, videoUrl, orderId, status, order.generation_task_id).run();
+    WHERE id = ? AND status = 'generating' AND generation_task_id = ?
+  `).bind(status, videoUrl, videoUrl, orderId, order.generation_task_id).run();
   if (saved.meta?.changes === 1) return true;
   const current = await db.prepare(`
     SELECT status FROM orders WHERE id = ? AND generation_task_id = ?
@@ -1020,8 +1024,10 @@ async function generationStatus(request, env) {
     }, 404, origin);
   }
 
-  if (body.preferSaved === true && order.status === "completed" && httpsUrl(order.video_url)) {
-    return json({ status: "COMPLETED", videoUrl: order.video_url }, 200, origin);
+  if (order.status === "completed") {
+    return httpsUrl(order.video_url)
+      ? json({ status: "COMPLETED", videoUrl: order.video_url }, 200, origin)
+      : json({ status: "VIDEO_EXPIRED" }, 200, origin);
   }
   if (!env.MIXMEDIA_API_KEY) return json({ error: "Сервис недоступен" }, 503, origin);
   return checkTask(env,orderId,order,origin);
@@ -1092,10 +1098,9 @@ async function checkTask(env,orderId,order,origin) {
       return json({ error: "Статус заказа изменился. Обновите страницу." }, 409, origin);
     }
 
-    return json({
-      status: "COMPLETED",
-      videoUrl
-    }, 200, origin);
+    // Concurrent status checks must return the first stored completion.
+    const saved = await env.DB.prepare("SELECT video_url FROM orders WHERE id=? AND status='completed' AND generation_task_id=? AND video_url_until>unixepoch()").bind(orderId,order.generation_task_id).first();
+    return httpsUrl(saved?.video_url) ? json({status:"COMPLETED",videoUrl:saved.video_url},200,origin) : json({status:"VIDEO_EXPIRED"},200,origin);
   }
 
   return json({
@@ -1183,12 +1188,12 @@ async function drain(env) {
 }
 
 export default {
-  async scheduled(_event, env) {
+  async scheduled(event, env) {
     try {
       if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
     } finally {
       try { await drain(env); } finally {
-        try { await pollMonitor(env); } catch { console.warn("Operator monitor unavailable"); }
+        try { await pollMonitor(env, event.scheduledTime); } catch { console.warn("Operator monitor unavailable"); }
       }
     }
   },

@@ -17,7 +17,7 @@ def check(browser, width, height):
     ctx = browser.new_context(viewport=dict(width=width, height=height),
                               is_mobile=mobile, has_touch=mobile, service_workers='block',
                               reduced_motion='reduce')
-    orders, errors = [], []
+    orders, errors, references, support = [], [], [], []
 
     def intercept(route):
         url = urlsplit(route.request.url)
@@ -28,6 +28,13 @@ def check(browser, width, height):
         if url.path == '/api/create-order':
             orders.append(route.request.post_data_json)
             return route.fulfill(status=409, json={'error': f'Local checkout intercepted {len(orders)}'})
+        if url.path == '/api/support':
+            support.append(route.request.post_data_json)
+            if len(support) == 1:
+                return route.fulfill(status=503, json={'error': 'Local failure'})
+            return route.fulfill(json={'ok': True})
+        if url.path.endswith('-reference(1).png'):
+            references.append(url.path)
         if url.path.startswith('/api/'):
             errors.append(url.path)
             return route.abort()
@@ -46,6 +53,9 @@ def check(browser, width, height):
     loc('body.tv-design').wait_for()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     assert loc('.tv-nav').evaluate("n=>getComputedStyle(n).position==='fixed'") == mobile
+    assert not references
+    loc('.tv-action').click()
+    assert page.url.endswith('#tv-catalog')
     for anchor in ['tv-catalog', 'tv-orders', 'support', 'tv-home']:
         loc(f'.tv-nav a[href="#{anchor}"]').click()
         assert page.url.endswith('#' + anchor) and loc('#'+anchor).is_visible()
@@ -83,12 +93,20 @@ def check(browser, width, height):
             assert 'Поликарпова Надежда Николаевна' in content and '612602062829' in content
         child.close()
     assert 'Поликарпова Надежда Николаевна' in loc('footer').inner_text()
+    warning = loc('#videoAvailability')
+    assert warning.is_visible() and 'Скачай' in warning.inner_text() and '24 час' in warning.inner_text()
     assert not loc('#consent').is_checked()
     assert not loc('#personalDataConsent').is_checked()
     loc('#customerEmail').fill('client@example.invalid')
 
     def upload(field):
         loc('#'+field).set_input_files({'name': 'mock.png', 'mimeType': 'image/png', 'buffer': PHOTO})
+
+    def remove(field, button):
+        upload(field)
+        loc(button).click()
+        assert loc('#'+field).evaluate('input => input.files.length') == 0
+        assert not loc(button).is_visible()
 
     def submit(mode, count, seconds=5, resolution='480p'):
         index = [5, 8, 10, 12, 15].index(seconds)*2 + int(resolution == '720p')
@@ -115,15 +133,28 @@ def check(browser, width, height):
     for i, card in enumerate(cards.all()):
         card.click()
         if i == 0:
+            for image in ['#rumpelDisplay', '#girlDisplay']:
+                loc(image).evaluate('e=>e.decode()')
+            assert sorted(references) == ['/girl-reference(1).png', '/rumpel-reference(1).png']
+            remove('rumpelPhoto', '#removeRumpelPhoto')
+            remove('secondPhoto', '#removeSecondPhoto')
             assert loc('#generate').is_disabled() and not orders
             loc('#consent').check()
             assert loc('#generate').is_disabled() and not orders
             loc('#personalDataConsent').check()
         else:
+            if i == 1:
+                loc('#insertExample').click()
+                assert loc('#prompt').input_value() == card.get_attribute('data-description')
+                loc('#prompt').fill('')
+                remove('photo', '#removePhoto')
+                assert loc('#generate').is_disabled()
             upload('photo')
         if i in (5, 6):
             assert card.get_attribute('data-prompt') in submit('custom', 1, 15, '480p')
-            upload('royalPhoto' if i == 5 else 'romancePhoto')
+            field = 'royalPhoto' if i == 5 else 'romancePhoto'
+            remove(field, '#remove' + field[0].upper() + field[1:])
+            upload(field)
         premium = i in (0, 5, 6)
         mode = 'custom' if premium else 'standard'
         assert card.locator('.tv-price').inner_text() == f'от {PRICES[mode][0]} ₽'
@@ -142,17 +173,26 @@ def check(browser, width, height):
             loc('#duration').select_option('15')
             loc('.tv-quick button').nth(1).click()
             assert loc('#duration').input_value() == '12'
+            remove('animatePhoto', '#animatePhoto + div button')
+            assert loc('#generate').is_disabled()
             upload('animatePhoto')
             options = loc('#animationType option').all()
             assert len(options) == 17
             prompts = set()
             for option in options:
-                loc('#animationType').select_option(option.get_attribute('value'))
+                value = option.get_attribute('value')
+                loc('#animationDropdownButton').click()
+                loc(f'.animation-dropdown-option[data-value="{value}"]').click()
+                assert loc('#animationType').input_value() == value
+                assert loc('#animationDropdownLabel').inner_text() == option.text_content()
+                assert loc('#animationDropdownButton').get_attribute('aria-expanded') == 'false'
                 assert [o.get_attribute('value') for o in loc('#duration option').all()] == ['5','8','10','12']
                 prompts.add(submit(mode, 1, 12))
             assert len(prompts) == 17
         else:
             loc('.tv-quick button').first.click()
+            for field in ['customPhoto1', 'customPhoto2']:
+                remove(field, f'#{field} + div button')
             upload('customPhoto1')
             loc('#customDescription').fill('my synthetic scene')
             own_prompt = submit(mode, 1)
@@ -171,6 +211,23 @@ def check(browser, width, height):
     loc('#personalDataConsent').check()
     loc('#consent').uncheck()
     assert loc('#generate').is_disabled()
+    loc('#customIdeaBtn').click()
+    assert not loc('#customIdeaPanel').is_visible()
+    loc('#animatePhotoBtn').click()
+    assert loc('#animatePhotoPanel').is_visible()
+    loc('#animatePhotoBtn').click()
+    assert not loc('#animatePhotoPanel').is_visible()
+    loc('#supportName').fill('Mock')
+    loc('#supportEmail').fill('test@example.invalid')
+    loc('#supportOrder').fill('local-order')
+    loc('#supportMessage').fill('Local question')
+    loc('#supportSubmit').click()
+    loc('#supportStatus').filter(has_text='Local failure').wait_for()
+    assert loc('#supportMessage').input_value() == 'Local question'
+    loc('#supportSubmit').click()
+    loc('#supportStatus').filter(has_text='Сообщение отправлено').wait_for()
+    assert len(support) == 2 and support[0] == support[1] and support[1]['order'] == 'local-order'
+    assert not loc('#supportMessage').input_value()
     assert not errors, errors
     ctx.close()
     print(f'PASS {width}x{height}: 8 square effects, 7 filters, 17 animations, custom, 26 prices, legal links, consent')
