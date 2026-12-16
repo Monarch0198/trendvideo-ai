@@ -62,7 +62,7 @@
     defs.forEach(([name,asset,group,description],i)=>{
       const b=matches[i][0],img=b.querySelector('img');
       b.dataset.tvGroups=group;
-      if(img){img.src=artwork[asset];img.alt=asset==='royal'?'Король и королева':name;img.removeAttribute('srcset');img.decoding='async';img.loading='lazy';}
+      if(img){img.alt=asset==='royal'?'Король и королева':name;img.removeAttribute('srcset');img.decoding='async';img.loading='lazy';img.src=artwork[asset];}
       const small=b.querySelector('small');if(small)small.textContent=description;
       const price=cost('standard',name);if(price)b.append(el('span','tv-price',price));
       // The original text is used by the payment and generation code.
