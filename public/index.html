@@ -910,7 +910,7 @@ footer {
 </div>
 </div>
 <div class="price-display">
-  <p class="note" id="priceEstimate">
+  <p class="note" id="priceEstimate" aria-live="polite">
     Проверяем режим оплаты…
   </p>
 
@@ -1310,27 +1310,30 @@ promptCard.style.display = opening ? 'none' : 'block';
   };
   const tariffNames = { standard: 'Трендовое видео', custom: 'Премиум-видео', animate: 'Оживление фото' };
 
-  function getPricingMode(mode, title) {
-    if (mode === 'custom' || mode === 'animate') return mode;
+  function getPricingMode(mode, title, seconds = 5) {
+    if (mode === 'animate') return mode;
+    if (mode === 'custom' || seconds === 15) return 'custom';
     return ['Сюрприз из сена', 'Романтика', 'Король или королева'].some(name => title.includes(name))
       ? 'custom' : 'standard';
   }
 
   function estimatePrice() {
     const title = document.querySelector('.trend.active')?.querySelector('b')?.textContent || '';
-    const tariff = getPricingMode(activeMode, title);
+    const allowLong = activeMode === 'custom' || (activeMode === 'standard' && Boolean(title));
     const long = durationBox.querySelector('option[value="15"]');
-    if (tariff === 'custom' && !long) durationBox.add(new Option('15 секунд', '15'));
-    if (tariff !== 'custom' && long) {
+    if (allowLong && !long) durationBox.add(new Option('15 секунд · премиум', '15'));
+    if (!allowLong && long) {
       if (durationBox.value === '15') durationBox.value = '12';
       long.remove();
     }
     const seconds = Number(durationBox.value);
     const quality = qualityBox.value;
+    const tariff = getPricingMode(activeMode, title, seconds);
     const price = prices[tariff][`${seconds}-${quality}`];
+    const label = seconds === 15 ? `Премиум-видео · 15 секунд · ${quality}. К оплате` : tariffNames[tariff];
     document.getElementById('priceEstimate').textContent =
-      `${tariffNames[tariff]} — ${price} ₽. ${window.checkoutGate?.note || 'Проверяем режим оплаты…'}`;
-    return { price, tariff };
+      `${label} — ${price} ₽. ${window.checkoutGate?.note || 'Проверяем режим оплаты…'}`;
+    return { title, seconds, quality, price, tariff };
   }
   durationBox.addEventListener('change', estimatePrice);
 qualityBox.addEventListener('change', estimatePrice);
@@ -1651,11 +1654,8 @@ generate.addEventListener('click', async () => {
   if (busy || !window.checkoutGate?.ready()) return;
 
   const mode = activeMode;
-  const selectedTitle = document.querySelector('.trend.active')?.querySelector('b')?.textContent || '';
-  const tariffMode = getPricingMode(mode, selectedTitle);
-  const seconds = Number(durationBox.value);
-  const quality = qualityBox.value;
-  const expectedPriceRubles = prices[tariffMode][`${seconds}-${quality}`];
+  // Keep the story and its photo inputs even when 15 seconds upgrades the tariff.
+  const { title: selectedTitle, seconds, quality, tariff: tariffMode, price: expectedPriceRubles } = estimatePrice();
 
   let imageFiles = [];
   let prompt = '';
@@ -1810,8 +1810,11 @@ generate.addEventListener('click', async () => {
     return;
   }
 
-  // A preset may have awaited its reference images while a second click arrived.
-  if (busy || !window.checkoutGate.confirmOrder(expectedPriceRubles)) return;
+  // A preset may have awaited its reference images while the selection changed.
+  const current = estimatePrice();
+  if (busy || activeMode !== mode || current.title !== selectedTitle ||
+      current.seconds !== seconds || current.quality !== quality ||
+      !window.checkoutGate.confirmOrder(expectedPriceRubles)) return;
   busy = true;
   updateGenerateButton();
   resultBox.style.display = 'none';

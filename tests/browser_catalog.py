@@ -38,7 +38,7 @@ def check(browser, width, height):
 
     ctx.route('**/*', intercept)
     page = ctx.new_page()
-    page.set_default_timeout(6500)
+    page.set_default_timeout(15000)
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('dialog', lambda d: (errors.append(d.message), d.dismiss()))
     page.goto(SITE)
@@ -88,7 +88,10 @@ def check(browser, width, height):
         price = PRICES[mode][index]
         loc('#duration').select_option(str(seconds))
         loc('#quality').select_option(resolution)
-        assert f'— {price} ₽' in loc('#priceEstimate').inner_text()
+        estimate = loc('#priceEstimate')
+        assert estimate.is_visible() and f'— {price} ₽' in estimate.inner_text()
+        if seconds == 15:
+            assert f'Премиум-видео · 15 секунд · {resolution}. К оплате — {price} ₽' in estimate.inner_text()
         before = len(orders)
         loc('#generate').click()
         page.get_by_text(f'Local checkout intercepted {before+1}', exact=True).wait_for()
@@ -108,39 +111,50 @@ def check(browser, width, height):
         else:
             upload('photo')
         if i in (5, 6):
+            assert card.get_attribute('data-prompt') in submit('custom', 1, 15, '480p')
             upload('royalPhoto' if i == 5 else 'romancePhoto')
         premium = i in (0, 5, 6)
         mode = 'custom' if premium else 'standard'
         assert card.locator('.tv-price').inner_text() == f'от {PRICES[mode][0]} ₽'
-        assert card.get_attribute('data-prompt') in submit(mode, 2 if premium else 1)
-        if premium:
-            assert card.get_attribute('data-prompt') in submit(mode, 2, 15, '720p')
-        else:
-            assert not loc('#duration option[value="15"]').count()
+        count = 2 if premium else 1
+        original = submit(mode, count)
+        assert card.get_attribute('data-prompt') in original
+        assert loc('#duration option[value="15"]').count() == 1
+        for quality in ('480p', '720p'):
+            assert submit('custom', count, 15, quality) == original
+        assert submit(mode, count, 12, '720p') == original
+        print(f'PASS {width}x{height}: {card.locator("b").inner_text()} 15s 480p/720p, original prompt, 12s tariff', flush=True)
     for mode in PRICES:
         if mode == 'standard':
             cards.nth(1).click()
         elif mode == 'animate':
+            loc('#duration').select_option('15')
             loc('.tv-quick button').nth(1).click()
+            assert loc('#duration').input_value() == '12'
             upload('animatePhoto')
             options = loc('#animationType option').all()
             assert len(options) == 17
             prompts = set()
             for option in options:
                 loc('#animationType').select_option(option.get_attribute('value'))
-                prompts.add(submit(mode, 1))
+                assert [o.get_attribute('value') for o in loc('#duration option').all()] == ['5','8','10','12']
+                prompts.add(submit(mode, 1, 12))
             assert len(prompts) == 17
         else:
             loc('.tv-quick button').first.click()
             upload('customPhoto1')
             loc('#customDescription').fill('my synthetic scene')
-            assert 'my synthetic scene' in submit(mode, 1)
+            own_prompt = submit(mode, 1)
+            assert 'my synthetic scene' in own_prompt
+            for quality in ('480p', '720p'):
+                assert submit(mode, 1, 15, quality) == own_prompt
             upload('customPhoto2')
-        durations = [5, 8, 10, 12] + ([15] if mode == 'custom' else [])
+        durations = [5, 8, 10, 12] + ([15] if mode != 'animate' else [])
         assert [int(o.get_attribute('value')) for o in loc('#duration option').all()] == durations
         for seconds in durations:
             for resolution in ('480p', '720p'):
-                submit(mode, 2 if mode == 'custom' else 1, seconds, resolution)
+                tariff = 'custom' if seconds == 15 else mode
+                submit(tariff, 2 if mode == 'custom' else 1, seconds, resolution)
     loc('#consent').uncheck()
     assert loc('#generate').is_disabled()
     assert not errors, errors

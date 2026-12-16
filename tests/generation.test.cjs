@@ -1346,3 +1346,45 @@ test('jobs: delayed provider refund is checked without reopening or auto-retryin
   assert.equal((await reload()).canRetry,false);
   assert.deepEqual(types(),['upload','create','status','status']);
 });
+
+for (const [resolution, price, cost] of [['480p',149,9300],['720p',269,19530]]) {
+  test('15s stories: all eight saved prompts, photo counts and premium orders at '+resolution, async () => {
+    const stories = [...html.matchAll(/data-prompt="([^"]*)"[^>]*>[\s\S]*?<b>([^<>]+)<\/b>/g)];
+    assert.equal(stories.length,8);
+    await withBudget(async ({worker,invoice,poll,read}) => {
+      await poll('100');
+      for (const [i,[,prompt,title]] of stories.entries()) {
+        const imageCount = /Сюрприз из сена|Романтика|Король или королева/.test(title) ? 2 : 1;
+        const response = await invoice({mode:'custom',duration:15,resolution,expectedPriceRubles:price,prompt,imageCount});
+        assert.equal(response.status,200,title);
+        const cookie = response.headers.get('set-cookie').split(';')[0];
+        const { orderId, paymentUrl } = await response.json();
+        const params = new URL(paymentUrl).searchParams;
+        const OutSum = price.toFixed(2);
+        assert.equal(params.get('OutSum'),OutSum);
+        assert.equal((await read()).held_u,(i+1)*cost);
+        const InvId = params.get('InvId');
+        const SignatureValue = createHash('md5').update(OutSum+':'+InvId+':local-result').digest('hex');
+        const paid = await worker.dispatchFetch(site+'/api/robokassa-result',{
+          method:'POST',body:new URLSearchParams({InvId,OutSum,SignatureValue})
+        });
+        assert.equal(paid.status,200);
+        const submit = count => worker.dispatchFetch(site+'/api/start-generation',{
+          method:'POST', headers:{Origin:site,Cookie:cookie,'Content-Type':'application/json'},
+          body:JSON.stringify({orderId,images:Array(count).fill(photo)})
+        });
+        mock.create = () => Response.json({data:{taskId:'story-'+i}});
+        assert.equal((await submit(3-imageCount)).status,400,title);
+        assert.equal((await submit(imageCount)).status,200,title);
+        const {model,input} = calls.at(-1).body;
+        assert.equal(model,'seedance-2.0-fast');
+        assert.equal(input.duration,'15');
+        assert.equal(input.resolution,resolution);
+        assert.equal(input.prompt,prompt.trim());
+        assert.equal(input.image_urls.length,imageCount);
+        assert.ok(!('first_frame_url' in input) && !('last_frame_url' in input));
+      }
+      assert.equal(types().filter(t=>t==='create').length,8);
+    });
+  });
+}
