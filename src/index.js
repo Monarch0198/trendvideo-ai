@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { configured, enqueue, loadPayload, callback, callbackPath } from './jobs.mjs';
 import { take, Busy, checkLimit } from './limits.mjs';
 import { canInvoice, pollBudget } from "./budget.mjs";
-import { pollMonitor } from "./monitor.mjs";
+import { pollMonitor, monitorCallback, monitorCallbackPath } from "./monitor.mjs";
 import { epochSeconds } from "./sql-time.mjs";
 import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
@@ -1208,6 +1208,7 @@ export default {
     }
 
     try {
+      if (path === monitorCallbackPath) return await monitorCallback(request,env);
       if (path === callbackPath) return await callback(request,env);
       if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
       if (path === "/api/checkout-config") return await checkoutConfig(request, env);

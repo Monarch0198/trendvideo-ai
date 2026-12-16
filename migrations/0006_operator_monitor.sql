@@ -1,8 +1,8 @@
 -- Durable, private operator events; no historical backfill.
 CREATE TABLE monitor_events (
- event_key TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('sale','failed','completed','daily')),
+ event_key TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('sale','failed','completed','daily','stuck','command')),
  order_id TEXT, at_s INTEGER NOT NULL DEFAULT (unixepoch()),
- amount_k INTEGER, cost_u INTEGER, report_day TEXT,
+ amount_k INTEGER, cost_u INTEGER, report_day TEXT, command TEXT,
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','sent','uncertain')),
  owner TEXT, lease_until INTEGER NOT NULL DEFAULT 0, message_id INTEGER
 );

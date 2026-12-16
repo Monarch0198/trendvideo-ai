@@ -1,5 +1,8 @@
 // Operator-only scheduled delivery. No customer data or URLs in messages.
 import { decimalUnits } from './budget.mjs';
+import { epochSeconds } from './sql-time.mjs';
+import { timingSafeEqual } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 export function reportWindow(now) {
  const d=new Date(now+3*3600000);
  if(d.getUTCHours()<9) return null;
@@ -12,8 +15,10 @@ export function estimate(amount,cost,env) {
  const fee=decimalUnits(env.MONITOR_FEE_PERCENT);
  const tax=decimalUnits(env.MONITOR_TAX_PERCENT);
  if(!rate || cost==null || fee==null || tax==null || fee+tax>1000000) return null;
- const generation=Math.ceil(cost*rate/1000000);
- const deductions=Math.ceil(amount*(fee+tax)/1000000);
+ if(!Number.isSafeInteger(amount)||amount<0||!Number.isSafeInteger(cost)||cost<0) return null;
+ const generation=Number((BigInt(cost)*BigInt(rate)+999999n)/1000000n);
+ const deductions=Number((BigInt(amount)*BigInt(fee+tax)+999999n)/1000000n);
+ if(!Number.isSafeInteger(generation)||!Number.isSafeInteger(deductions)) return null;
  return {generation,deductions,margin:amount-generation-deductions};
 }
 function financial(amount,cost,env) {
@@ -25,6 +30,8 @@ async function message(env,row) {
  if(row.kind==='sale') return '💰 TrendVideo AI: подтверждена оплата\nСумма: '+rub(row.amount_k)+'\n'+financial(row.amount_k,row.cost_u,env);
  if(row.kind==='failed') return '🚨 TrendVideo AI: ошибка генерации\nЗаказ: '+row.order_id+'\nПроверьте возврат поставщика и статус клиента.';
  if(row.kind==='completed') return null;
+ if(row.kind==='stuck') return '⚠️ TrendVideo AI: генерация не завершена более 25 минут. Заказ: '+row.order_id+'\nПроверьте статус; не запускайте повторно без подтверждения.';
+ if(row.kind==='command') return commandText(env,row.command);
  const end=Date.parse(row.report_day+'T21:00:00Z')/1000;
  const start=end-86400;
  // Payment-cohort estimate, not actual cash accounting. Completion/failure are attempts.
@@ -45,6 +52,11 @@ export async function pollMonitor(env,now=Date.now()) {
  const db=env.DB;
  // A crash after sending is ambiguous: quarantine, never auto-resend.
  await db.prepare("UPDATE monitor_events SET state='uncertain' WHERE state='sending' AND lease_until<=unixepoch()").run();
+ await db.prepare(`INSERT OR IGNORE INTO monitor_events(event_key,kind,order_id)
+  SELECT 'stuck:'||generation_attempt_id,'stuck',id FROM orders
+  WHERE payment_provider='robokassa' AND status='generating' AND generation_attempt_id IS NOT NULL
+  AND ${epochSeconds('generation_started_at')}<=unixepoch()-1500
+  ORDER BY generation_started_at LIMIT 100`).run();
  const w=reportWindow(now);
  if(w) await db.prepare("INSERT OR IGNORE INTO monitor_events(event_key,kind,report_day) VALUES(?,'daily',?)").bind('daily:'+w.day,w.day).run();
  await db.prepare("UPDATE monitor_events SET state='sent' WHERE kind='completed' AND state='pending'").run();
@@ -68,4 +80,49 @@ export async function pollMonitor(env,now=Date.now()) {
    console.warn('Operator notification requires review');
   }
  }
+}
+
+export const monitorCallbackPath='/api/operator-telegram';
+export function authorizedCommand(update,chatId) {
+ const m=update?.message;
+ if(!Number.isSafeInteger(update?.update_id)||update.update_id<0||
+  m?.chat?.type!=='private'||String(m.chat.id)!==chatId||
+  String(m.from?.id)!==chatId||m.from?.is_bot!==false) return null;
+ const command=typeof m.text==='string'?m.text.trim():'';
+ return ['/balance','/stats','/orders','/status','/start','/help'].includes(command)?command:null;
+}
+export async function monitorCallback(request,env) {
+ if(env.TELEGRAM_MONITOR_ENABLED!=='true'||request.method!=='POST') return new Response(null,{status:404});
+ const secret=env.TELEGRAM_WEBHOOK_SECRET||'';
+ const supplied=request.headers.get('X-Telegram-Bot-Api-Secret-Token')||'';
+ if(!/^[A-Za-z0-9_-]{32,256}$/.test(secret)||Buffer.byteLength(supplied)!==Buffer.byteLength(secret)||
+  !timingSafeEqual(Buffer.from(secret),Buffer.from(supplied))) return new Response(null,{status:403});
+ if(!request.body) return new Response(null,{status:400});
+ let size=0; const chunks=[];
+ for await(const chunk of request.body){size+=chunk.length;if(size>32768)return new Response(null,{status:413});chunks.push(chunk);}
+ let update;
+ try{update=JSON.parse(Buffer.concat(chunks).toString());}catch{return new Response(null,{status:400});}
+ const command=authorizedCommand(update,env.TELEGRAM_CHAT_ID);
+ if(command) await env.DB.prepare("INSERT OR IGNORE INTO monitor_events(event_key,kind,command) VALUES(?,'command',?)").bind('command:'+update.update_id,command).run();
+ return new Response('OK');
+}
+async function commandText(env,command) {
+ if(command==='/start'||command==='/help')return 'TrendVideo AI Monitor\n/balance — баланс\n/stats — вчерашняя статистика\n/orders — статусы заказов\n/status — состояние мониторинга';
+ if(command==='/stats'){
+  const shifted=new Date(Date.now()+3*3600000);
+  const day=new Date(Date.UTC(shifted.getUTCFullYear(),shifted.getUTCMonth(),shifted.getUTCDate())-86400000).toISOString().slice(0,10);
+  return message(env,{kind:'daily',report_day:day});
+ }
+ if(command==='/balance'){
+  const b=await env.DB.prepare('SELECT rub_u,observed_at FROM mixmedia_state WHERE id=1').first();
+  const now=Math.floor(Date.now()/1000);
+  return b?.rub_u!=null&&b.observed_at>=now-120&&b.observed_at<=now?'Баланс MixMedia: '+rub(b.rub_u/100):'Баланс MixMedia: нет свежих данных';
+ }
+ if(command==='/orders'){
+  const rows=await env.DB.prepare("SELECT status,count(*) AS n FROM orders WHERE payment_provider='robokassa' AND status IN ('paid','generating','failed','completed') GROUP BY status").all();
+  const counts=Object.fromEntries(rows.results.map(r=>[r.status,r.n]));
+  return 'Реальные заказы (все время)\nОжидают генерации: '+(counts.paid||0)+'\nГенерируются: '+(counts.generating||0)+'\nОшибки: '+(counts.failed||0)+'\nГотовы: '+(counts.completed||0);
+ }
+ const row=await env.DB.prepare("SELECT count(CASE WHEN state='pending' THEN 1 END) pending,count(CASE WHEN state='uncertain' THEN 1 END) uncertain FROM monitor_events").first();
+ return 'Мониторинг активен\nВ очереди: '+row.pending+'\nТребуют проверки доставки: '+row.uncertain+'\nЭто не проверка доступности всего сайта.';
 }
