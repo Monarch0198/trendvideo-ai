@@ -468,6 +468,10 @@ async function validateGeneration(request, env) {
   }, 200, origin);
 }
 
+// A blank support reference cannot confirm a technical failure. Apply the
+// same condition when showing the retry and when claiming it atomically.
+const verifiedTicket = "length(trim(technical_ticket, char(9,10,11,12,13,32,160))) > 0";
+
 async function getOrder(request, env) {
   const origin = getOrigin(request);
   const url = new URL(request.url);
@@ -501,7 +505,7 @@ async function getOrder(request, env) {
   const canRetry = order.status === 'failed' && order.payment_provider === 'robokassa' &&
     generationEnabled(env) && Boolean(await env.DB.prepare(`
       SELECT 1 FROM mm_tasks WHERE order_id=? AND task=? AND refund_verified IS NOT NULL
-       AND length(technical_ticket)>0 AND retry_attempt IS NULL
+       AND ${verifiedTicket} AND retry_attempt IS NULL
        AND NOT EXISTS (SELECT 1 FROM mm_tasks WHERE order_id=? AND retry_attempt IS NOT NULL)
     `).bind(id,order.generation_task_id,id).first());
   const response = json({
@@ -603,12 +607,12 @@ async function robokassaResult(request, env) {
     return plain("Bad signature", 403);
   }
 
-  const paidKopecks = Math.round(Number(outSum) * 100);
-
-  if (
-    !Number.isFinite(paidKopecks) ||
-    paidKopecks !== order.amount_kopecks
-  ) {
+  // Robokassa may pad the decimal part with zeroes. Never round a
+  // different signed amount to the invoice price.
+  const amount = /^(\d+)(?:\.(\d{1,2})0*)?$/.exec(outSum);
+  if (!amount) return plain("Wrong amount", 400);
+  const paidKopecks = Number(amount[1] + (amount[2] || "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(paidKopecks) || paidKopecks !== order.amount_kopecks) {
     return plain("Wrong amount", 400);
   }
 
@@ -781,7 +785,7 @@ async function startGeneration(request, env) {
         ${retry ? ', generation_task_id=NULL' : ''}
     WHERE id=? AND ${retry ? `status='failed' AND generation_task_id=?
         AND EXISTS(SELECT 1 FROM mm_tasks WHERE order_id=orders.id AND task=orders.generation_task_id
-          AND refund_verified IS NOT NULL AND length(technical_ticket)>0 AND retry_attempt IS NULL)
+          AND refund_verified IS NOT NULL AND ${verifiedTicket} AND retry_attempt IS NULL)
         AND NOT EXISTS(SELECT 1 FROM mm_tasks WHERE order_id=orders.id AND retry_attempt IS NOT NULL)`
         : "status='paid' AND generation_task_id IS NULL"}
       AND payment_provider='robokassa' AND amount_kopecks=? AND video_mode=? AND duration=? AND resolution=?
@@ -1184,12 +1188,12 @@ async function drain(env) {
 }
 
 export default {
-  async scheduled(_event, env) {
+  async scheduled(event, env) {
     try {
       if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
     } finally {
       try { await drain(env); } finally {
-        try { await pollMonitor(env); } catch { console.warn("Operator monitor unavailable"); }
+        try { await pollMonitor(env, event.scheduledTime); } catch { console.warn("Operator monitor unavailable"); }
       }
     }
   },

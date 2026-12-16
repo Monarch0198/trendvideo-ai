@@ -55,7 +55,8 @@ export async function pollMonitor(env,now=Date.now()) {
  await db.prepare(`INSERT OR IGNORE INTO monitor_events(event_key,kind,order_id)
   SELECT 'stuck:'||generation_attempt_id,'stuck',id FROM orders
   WHERE payment_provider='robokassa' AND status='generating' AND generation_attempt_id IS NOT NULL
-  AND ${epochSeconds('generation_started_at')}<=unixepoch()-1500
+  AND ${epochSeconds('generation_started_at')}<unixepoch()-1500
+  AND NOT EXISTS (SELECT 1 FROM monitor_events WHERE event_key='stuck:'||orders.generation_attempt_id)
   ORDER BY generation_started_at LIMIT 100`).run();
  const w=reportWindow(now);
  if(w) await db.prepare("INSERT OR IGNORE INTO monitor_events(event_key,kind,report_day) VALUES(?,'daily',?)").bind('daily:'+w.day,w.day).run();
@@ -63,7 +64,8 @@ export async function pollMonitor(env,now=Date.now()) {
  for(let i=0;i<5;i++){
   const owner=crypto.randomUUID();
   const row=await db.prepare(`UPDATE monitor_events SET state='sending',owner=?,lease_until=unixepoch()+60
-   WHERE event_key=(SELECT event_key FROM monitor_events WHERE state='pending' ORDER BY at_s,event_key LIMIT 1)
+   WHERE event_key=(SELECT event_key FROM monitor_events WHERE state='pending'
+    ORDER BY (kind='daily') DESC,at_s,event_key LIMIT 1)
    AND state='pending' RETURNING *`).bind(owner).first();
   if(!row) break;
   try {

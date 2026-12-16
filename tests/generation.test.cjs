@@ -96,9 +96,9 @@ async function setupBudget(database) {
   }
 }
 
-async function tick(worker) {
+async function tick(worker, scheduledTime = Date.now()) {
   const service = await worker.getWorker();
-  const result = await service.scheduled({ cron: '* * * * *' });
+  const result = await service.scheduled({ cron: '* * * * *', scheduledTime });
   assert.equal(result.outcome, 'ok');
 }
 
@@ -272,18 +272,47 @@ test('status failures and terminal responses do not reopen the order', async () 
   assert.deepEqual(types(), ['upload', 'create', 'status', 'status']);
 });
 
-test('status uses the saved task, completion survives a late failed poll', async () => {
-  await start();
-  mock.status = () => Response.json({ taskId: 'local-task', state: 'success', videoUrl: 'https://example.invalid/video.mp4' });
-  const result = await post('generation-status', { ...access, requestId: 'wrong' });
-  assert.equal(result.status, 'COMPLETED');
-  assert.equal(calls.at(-1).id, 'local-task');
-  assert.equal((await start()).status, 'COMPLETED');
-  mock.status = () => Response.json({ taskId: 'local-task', state: 'failed' });
-  assert.equal((await status()).http, 409);
-  assert.equal((await row()).status, 'completed');
-  assert.deepEqual(types(), ['upload', 'create', 'status', 'status']);
-});
+for (const lateState of ['failed', 'success']) {
+  test('video: first completion survives an overlapping ' + lateState + ' poll', { timeout: 10000 }, async () => {
+    await start();
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    mock.status = async () => {
+      entered.resolve();
+      await release.promise;
+      return Response.json({ taskId: 'local-task', state: lateState, videoUrl: 'https://example.invalid/late.mp4' });
+    };
+    const late = status();
+    const videoUrl = 'https://example.invalid/first.mp4';
+    let deadline;
+    try {
+      await entered.promise;
+      mock.status = () => Response.json({ taskId: 'local-task', state: 'success', videoUrl });
+      const result = await post('generation-status', { ...access, requestId: 'wrong' });
+      assert.equal(calls.at(-1).id, 'local-task');
+      assert.deepEqual(result, { http: 200, status: 'COMPLETED', videoUrl });
+      const saved = await row();
+      assert.equal(saved.video_url_until - Date.parse(saved.updated_at + 'Z') / 1000, 86400);
+      // Advance the persisted deadline to simulate an almost-expired link.
+      await db.exec('UPDATE orders SET video_url_until=unixepoch()+60');
+      deadline = (await row()).video_url_until;
+    } finally {
+      release.resolve();
+    }
+    const result = await late;
+    if (lateState === 'failed') assert.equal(result.http, 409);
+    else assert.equal(result.videoUrl, videoUrl);
+    assert.equal((await start()).status, 'COMPLETED');
+    assert.equal((await status()).videoUrl, videoUrl);
+    assert.equal((await row()).video_url_until, deadline);
+    await db.exec('UPDATE orders SET video_url_until=unixepoch()');
+    assert.deepEqual(await status(), { http: 200, status: 'VIDEO_EXPIRED' });
+    await tick(mf);
+    assert.equal((await row()).video_url, null);
+    assert.equal((await status()).status, 'VIDEO_EXPIRED');
+    assert.deepEqual(types(), ['upload', 'create', 'status', 'status']);
+  });
+}
 
 test('replaying a signed local payment callback cannot reopen a pending order', async () => {
   await db.exec("UPDATE orders SET status='created'");
@@ -1272,7 +1301,17 @@ test('retry: human verification, funds, explicit consent, unique second attempt 
     const retry=()=>invoke('start-generation',{confirmRetry:true,failedTask:'local-task'});
     await retry();
     assert.equal(calls.length,3);
-    await database.exec("UPDATE mm_tasks SET technical_ticket='tech-1';\nUPDATE mixmedia_holds SET settled_at=unixepoch()-61");
+    await database.exec("UPDATE mm_tasks SET technical_ticket=' '||char(9,10,13,160);\nUPDATE mixmedia_holds SET settled_at=unixepoch()-61");
+    await poll('12');
+    const info = async () => (await worker.dispatchFetch(site + '/api/order?id=local-order', {
+      headers: { Authorization: 'Bearer ' + access.accessToken }
+    })).json();
+    await retry();
+    assert.equal((await database.prepare('SELECT status FROM orders').first()).status, 'failed');
+    assert.equal((await info()).canRetry, false);
+    await database.exec("UPDATE mm_tasks SET technical_ticket='tech-1'");
+    assert.equal((await info()).canRetry, true);
+    assert.equal((await invoke('start-generation', { confirmRetry: true, failedTask: 'other' })).status, 'FAILED');
     await poll('0.01');
     assert.equal((await retry()).status,'RETRY_PAUSED');
     await poll('12');
@@ -1403,3 +1442,170 @@ for (const [resolution, price, cost] of [['480p',149,9300],['720p',269,19530]]) 
     });
   });
 }
+
+const monitorSettings = {
+  TELEGRAM_MONITOR_ENABLED: 'true', TELEGRAM_CHAT_ID: '123',
+  TELEGRAM_WEBHOOK_SECRET: 'm'.repeat(32), MONITOR_FEE_PERCENT: '4', MONITOR_TAX_PERCENT: '4'
+};
+// Exercise the actual scheduled handler without relying on the host's hour.
+const nineMoscow = Date.parse('2026-01-01T06:00:00Z');
+const morning = worker => tick(worker, nineMoscow - 60_000);
+function withMonitor(run, overrides = {}) {
+  mock.notify = () => Response.json({ ok: true, result: { message_id: messages.length } });
+  return withBudget(run, { ...monitorSettings, ...overrides });
+}
+function telegram(worker, id, text, changes = {}, secret = monitorSettings.TELEGRAM_WEBHOOK_SECRET) {
+  const message = { text, chat: { id: 123, type: 'private' }, from: { id: 123, is_bot: false }, ...changes };
+  return worker.dispatchFetch(site + '/api/operator-telegram', {
+    method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ update_id: id, message })
+  });
+}
+async function paymentCallback(worker, invoice) {
+  const { paymentUrl } = await (await invoice()).json();
+  const InvId = new URL(paymentUrl).searchParams.get('InvId');
+  return (OutSum = '29.00') => worker.dispatchFetch(site + '/api/robokassa-result', {
+    method: 'POST', body: new URLSearchParams({ InvId, OutSum,
+      SignatureValue: createHash('md5').update(OutSum + ':' + InvId + ':local-result').digest('hex') })
+  });
+}
+
+test('monitor: parallel payment callbacks, one sale, one failure, test orders excluded', async () => {
+  await withMonitor(async ({ worker, database, invoice }) => {
+    await morning(worker);
+    const pay = await paymentCallback(worker, invoice);
+    assert.equal((await pay('28.99')).status, 400);
+    const results = await Promise.all(Array.from({ length: 10 }, () => pay()));
+    assert.ok(results.every(r => r.status === 200));
+    assert.equal((await database.prepare('SELECT count(*) n FROM payment_events').first()).n, 1);
+    await database.exec([
+      "INSERT INTO orders(id,user_id,amount_kopecks,payment_provider) VALUES('test','fixture',2900,'robokassa_test')",
+      "UPDATE orders SET status='paid' WHERE id='test'",
+      "UPDATE orders SET status='generating',generation_task_id='job-'||id",
+      "UPDATE orders SET status='failed'"
+    ].join(';\n'));
+    assert.equal((await pay()).status, 200);
+    assert.equal(messages.length, 0);
+    await Promise.all([morning(worker), morning(worker)]);
+    await morning(worker);
+    assert.equal(messages.length, 2);
+    assert.ok(messages.every(m => m.chat_id === '123' && !m.text.includes('buyer@')));
+    assert.ok(messages.some(m => /оплата.*29\.00 ₽.*5\.80 ₽.*2\.32 ₽.*20\.88 ₽/s.test(m.text)));
+    assert.ok(messages.some(m => m.text.includes('ошибка генерации')));
+    assert.equal((await database.prepare("SELECT count(*) n FROM monitor_events WHERE state='sent'").first()).n, 2);
+    assert.equal((await database.prepare("SELECT status FROM orders WHERE payment_provider='robokassa'").first()).status, 'failed');
+  });
+});
+
+test('monitor: Telegram outage cannot block payment or replay an uncertain sale', async () => {
+  await withMonitor(async ({ worker, database, invoice }) => {
+    mock.notify = () => Response.error();
+    await morning(worker);
+    const pay = await paymentCallback(worker, invoice);
+    assert.equal((await pay()).status, 200);
+    assert.equal(messages.length, 0);
+    await morning(worker);
+    assert.equal((await pay()).status, 200);
+    await morning(worker);
+    assert.equal(messages.length, 1);
+    assert.equal((await database.prepare('SELECT status FROM orders').first()).status, 'paid');
+    assert.equal((await database.prepare("SELECT state FROM monitor_events WHERE kind='sale'").first()).state, 'uncertain');
+  });
+});
+
+test('monitor: commands require the operator and duplicate update IDs are ignored', async () => {
+  await withMonitor(async ({ worker, database }) => {
+    assert.equal((await telegram(worker, 99, '/help', {}, 'wrong')).status, 403);
+    for (const changes of [{ from: { id: 456, is_bot: false } }, { chat: { id: 456, type: 'private' } },
+      { chat: { id: 123, type: 'group' } }, { from: { id: 123, is_bot: true } }]) {
+      assert.equal((await telegram(worker, 88, '/balance', changes)).status, 200);
+    }
+    assert.equal((await database.prepare('SELECT count(*) n FROM monitor_events').first()).n, 0);
+    await database.exec("INSERT INTO orders(id,user_id,amount_kopecks,duration,resolution,payment_provider,status) VALUES('test','fixture',2900,5,'480p','robokassa_test','paid'),('real','fixture',2900,5,'480p','robokassa','paid')");
+    for (const [i, command] of ['/balance', '/stats', '/orders', '/status', '/help'].entries()) {
+      const responses = await Promise.all([telegram(worker, i, command), telegram(worker, i, command)]);
+      assert.ok(responses.every(r => r.status === 200));
+    }
+    await morning(worker);
+    await morning(worker);
+    assert.equal(messages.length, 5);
+    for (const phrase of ['Баланс MixMedia: 9900.00 ₽', 'Выручка до возвратов: 0.00 ₽',
+      'Ожидают генерации: 1', 'Мониторинг активен', '/orders — статусы заказов']) {
+      assert.ok(messages.some(m => m.text.includes(phrase)), phrase);
+    }
+  });
+});
+
+test('monitor: daily report covers exactly yesterday in Moscow, including year rollover', async () => {
+  await withMonitor(async ({ worker, database }) => {
+    const start = Date.parse('2025-12-30T21:00:00Z') / 1000;
+    for (const [i, seconds] of [-1, 0, 86399, 86400].entries()) {
+      await database.prepare("INSERT INTO monitor_events(event_key,kind,amount_k,cost_u,at_s,state) VALUES(?,'sale',2900,580,?,'sent')")
+        .bind('sale:' + i, start + seconds).run();
+    }
+    await database.prepare("INSERT INTO monitor_events(event_key,kind,at_s,state) VALUES('ok','completed',?,'sent'),('bad','failed',?,'sent')")
+      .bind(start, start + 86399).run();
+    await morning(worker);
+    assert.equal(messages.length, 0);
+    await Promise.all([tick(worker, nineMoscow), tick(worker, nineMoscow)]);
+    await tick(worker, nineMoscow + 60_000);
+    assert.equal(messages.length, 1);
+    const report = messages[0].text;
+    for (const phrase of ['2025-12-31 (МСК)', 'Оплат: 2', 'Завершённых генераций: 1',
+      'Ошибок (попыток): 1', '58.00 ₽', '11.60 ₽', '4.64 ₽', '41.76 ₽']) assert.ok(report.includes(phrase), phrase);
+  });
+});
+
+test('monitor: stuck alerts once per attempt, no starvation beyond the first 100', async () => {
+  await withMonitor(async ({ worker, database }) => {
+    await database.prepare(`INSERT INTO orders(id,user_id,amount_kopecks,duration,resolution,payment_provider,status,generation_attempt_id,generation_started_at)
+      SELECT 'order-'||key,'fixture',2900,5,'480p','robokassa','generating','try-'||key,datetime('now','-30 minutes')
+      FROM json_each(?)`).bind(JSON.stringify(Array(100).fill(1))).run();
+    await database.exec("INSERT INTO monitor_events(event_key,kind,order_id,state) SELECT 'stuck:'||generation_attempt_id,'stuck',id,'sent' FROM orders");
+    await database.prepare(`INSERT INTO orders(id,user_id,amount_kopecks,duration,resolution,payment_provider,status,generation_attempt_id,generation_started_at) VALUES
+      ('later','fixture',2900,5,'480p','robokassa','generating','later',datetime('now','-26 minutes')),
+      ('early','fixture',2900,5,'480p','robokassa','generating','early',datetime('now','-24 minutes')),
+      ('test','fixture',2900,5,'480p','robokassa_test','generating','test',datetime('now','-26 minutes'))`).run();
+    await morning(worker);
+    await morning(worker);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0].text, /25 минут.*later/);
+    await database.exec("UPDATE orders SET generation_attempt_id='again' WHERE id='later'");
+    await morning(worker);
+    assert.equal(messages.length, 2);
+  });
+});
+
+test('monitor: disabled flag leaves delivery and commands off', async () => {
+  await withMonitor(async ({ worker }) => {
+    assert.equal((await telegram(worker, 1, '/help')).status, 404);
+    await tick(worker, nineMoscow);
+    assert.deepEqual(messages, []);
+  }, { TELEGRAM_MONITOR_ENABLED: 'false' });
+});
+
+test('payment: require exact kopecks, allow zero-padded Robokassa amounts', async () => {
+  await db.exec("UPDATE orders SET status='created'");
+  for (const amount of ['28.999', '29.001', '2.9e1', '29.01']) {
+    assert.equal((await notifyPayment('123456789', amount, 'local-result')).status, 400, amount);
+    assert.equal((await row()).status, 'created');
+  }
+  assert.equal((await notifyPayment('123456789', '29.000000', 'local-result')).status, 200);
+  assert.equal((await row()).status, 'paid');
+});
+
+test('monitor: expired send leases are quarantined and the daily report is not delayed by a backlog', async () => {
+  await withMonitor(async ({ worker, database }) => {
+    await database.exec("INSERT INTO monitor_events(event_key,kind,state,lease_until) VALUES('ambiguous','sale','sending',unixepoch()-1)");
+    for (let i=0; i<6; i++) {
+      await database.prepare("INSERT INTO monitor_events(event_key,kind,command,at_s) VALUES(?,'command','/help',unixepoch()-120)")
+        .bind('command:' + i).run();
+    }
+    await tick(worker, nineMoscow);
+    assert.equal(messages.length, 5);
+    assert.ok(messages.some(m => m.text.includes('2025-12-31 (МСК)')));
+    await tick(worker, nineMoscow + 60_000);
+    assert.equal(messages.length, 7);
+    assert.equal((await database.prepare("SELECT state FROM monitor_events WHERE event_key='ambiguous'").first()).state, 'uncertain');
+  });
+});
