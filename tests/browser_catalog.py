@@ -8,7 +8,7 @@ from browser_recovery import SITE, PUBLIC, PHOTO
 PRICES = {
     'standard': [29, 49, 49, 69, 59, 79, 69, 89],
     'animate': [19, 29, 29, 39, 39, 49, 49, 59],
-    'custom': [49, 89, 79, 139, 99, 169, 119, 199],
+    'custom': [49, 89, 79, 139, 99, 169, 119, 199, 149, 269],
 }
 
 
@@ -27,7 +27,7 @@ def check(browser, width, height):
             return route.fulfill(json={'test': True, 'available': True})
         if url.path == '/api/create-order':
             orders.append(route.request.post_data_json)
-            return route.fulfill(status=409, json={'error': 'Local checkout intercepted'})
+            return route.fulfill(status=409, json={'error': f'Local checkout intercepted {len(orders)}'})
         if url.path.startswith('/api/'):
             errors.append(url.path)
             return route.abort()
@@ -84,14 +84,14 @@ def check(browser, width, height):
         loc('#'+field).set_input_files({'name': 'mock.png', 'mimeType': 'image/png', 'buffer': PHOTO})
 
     def submit(mode, count, seconds=5, resolution='480p'):
-        index = [5, 8, 10, 12].index(seconds)*2 + int(resolution == '720p')
+        index = [5, 8, 10, 12, 15].index(seconds)*2 + int(resolution == '720p')
         price = PRICES[mode][index]
         loc('#duration').select_option(str(seconds))
         loc('#quality').select_option(resolution)
         assert f'— {price} ₽' in loc('#priceEstimate').inner_text()
         before = len(orders)
         loc('#generate').click()
-        page.get_by_text('Local checkout intercepted', exact=True).wait_for()
+        page.get_by_text(f'Local checkout intercepted {before+1}', exact=True).wait_for()
         page.wait_for_function('!document.querySelector("#generate").disabled')
         assert len(orders) == before + 1, (len(orders), before)
         body = orders[-1]
@@ -113,6 +113,10 @@ def check(browser, width, height):
         mode = 'custom' if premium else 'standard'
         assert card.locator('.tv-price').inner_text() == f'от {PRICES[mode][0]} ₽'
         assert card.get_attribute('data-prompt') in submit(mode, 2 if premium else 1)
+        if premium:
+            assert card.get_attribute('data-prompt') in submit(mode, 2, 15, '720p')
+        else:
+            assert not loc('#duration option[value="15"]').count()
     for mode in PRICES:
         if mode == 'standard':
             cards.nth(1).click()
@@ -132,14 +136,16 @@ def check(browser, width, height):
             loc('#customDescription').fill('my synthetic scene')
             assert 'my synthetic scene' in submit(mode, 1)
             upload('customPhoto2')
-        for seconds in (5, 8, 10, 12):
+        durations = [5, 8, 10, 12] + ([15] if mode == 'custom' else [])
+        assert [int(o.get_attribute('value')) for o in loc('#duration option').all()] == durations
+        for seconds in durations:
             for resolution in ('480p', '720p'):
                 submit(mode, 2 if mode == 'custom' else 1, seconds, resolution)
     loc('#consent').uncheck()
     assert loc('#generate').is_disabled()
     assert not errors, errors
     ctx.close()
-    print(f'PASS {width}x{height}: 8 square effects, 7 filters, 17 animations, custom, 24 prices, legal links, consent')
+    print(f'PASS {width}x{height}: 8 square effects, 7 filters, 17 animations, custom, 26 prices, legal links, consent')
 
 
 if __name__ == '__main__':

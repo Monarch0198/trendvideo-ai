@@ -97,10 +97,21 @@
       body: JSON.stringify(payload), cache: 'no-store', redirect: 'error'
     });
     const data = await response.json();
-    if (!response.ok && !['START_PENDING', 'UPLOAD_FAILED', 'GENERATION_PAUSED'].includes(data.status)) {
+    if (!response.ok && !['START_PENDING', 'UPLOAD_FAILED', 'GENERATION_PAUSED', 'RETRY_PAUSED'].includes(data.status)) {
       throw new Error('Order unavailable');
     }
     return data;
+  }
+
+  function failed(data) {
+    message('Видео не создано. Не оплачивай повторно. Для проверки и возврата оплаты напиши на trendvideo.support@gmail.com и укажи номер заказа.', true);
+    if (data.canRetry) action('Повторить один раз бесплатно вместо возврата', () => selectAgain(data));
+    else action('Проверить решение поддержки', restore);
+  }
+
+  function queued() {
+    message('Фотографии в очереди на обработку. Можно закрыть страницу и вернуться позже. Повторно платить не нужно.');
+    action('Проверить статус', restore);
   }
 
   function pending() {
@@ -127,7 +138,7 @@
       if (data.status === 'START_PENDING') return pending();
       if (data.status === 'COMPLETED' && data.videoUrl) return displayVideo(data.videoUrl);
       if (data.status === 'FAILED') {
-        return message('Не удалось создать видео. Сообщи номер заказа поддержке. Повторно платить не нужно.', true);
+        return failed(await lookup(accessToken));
       }
       message(data.status === 'IN_QUEUE' ? 'Задание в очереди.' : 'Видео создаётся. Можно закрыть страницу и вернуться позже.');
       await wait(5000);
@@ -136,10 +147,17 @@
     action('Проверить статус', restore);
   }
 
-  async function submit(images) {
-    if (!confirm('Запустить создание видео по уже оплаченному заказу № ' + orderId + '? Повторной оплаты не будет.')) return;
+  async function submit(images, retry) {
+    if (retry && !confirm('Согласен на одну бесплатную повторную генерацию вместо возврата оплаты?')) return;
+    if (!retry && !confirm('Запустить создание видео по уже оплаченному заказу № ' + orderId + '? Повторной оплаты не будет.')) return;
     message('Подготавливаем оплаченный заказ…');
-    const data = await post('start-generation', { orderId, accessToken, images });
+    const data = await post('start-generation', { orderId, accessToken, images,
+      ...(retry ? {confirmRetry:true,failedTask:retry.requestId} : {}) });
+    if (data.status === 'QUEUED') return queued();
+    if (data.status === 'RETRY_PAUSED') {
+      message('Бесплатный повтор пока недоступен. Попробуй позже или обратись за возвратом в поддержку.');
+      return action('Проверить статус', restore);
+    }
     if (data.status === 'START_PENDING') return pending();
     if (data.status === 'GENERATION_PAUSED') return paused();
     if (data.status === 'UPLOAD_FAILED') {
@@ -172,7 +190,7 @@
         alert('Количество фото по заказу: ' + (data.photoCount || (input.multiple ? '1 или 2' : '1')));
         return;
       }
-      await submit(await Promise.all(files.map(file => globalThis.compressPhoto(file))));
+      await submit(await Promise.all(files.map(file => globalThis.compressPhoto(file))), data.canRetry ? data : null);
     });
   }
 
@@ -215,10 +233,10 @@
           });
           return;
         }
-        if (data.status === 'generating' && !data.requestId) return pending();
+        if (data.status === 'generating' && !data.requestId) return data.generationPhase === 'preparing' ? queued() : pending();
         if (data.requestId && ['generating', 'completed', 'failed'].includes(data.status)) {
           await store?.erase(orderId);
-          if (data.status === 'failed') return message('Ошибка генерации. Сообщи номер заказа поддержке. Не оплачивай повторно.', true);
+          if (data.status === 'failed') return failed(data);
           return await waitForVideo(orderId, accessToken);
         }
         return message('Заказ требует проверки. Сообщи номер заказа поддержке.', true);

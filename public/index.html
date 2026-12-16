@@ -1298,7 +1298,8 @@ promptCard.style.display = opening ? 'none' : 'block';
       "5-480p": 49, "5-720p": 89,
       "8-480p": 79, "8-720p": 139,
       "10-480p": 99, "10-720p": 169,
-      "12-480p": 119, "12-720p": 199
+      "12-480p": 119, "12-720p": 199,
+      "15-480p": 149, "15-720p": 269
     },
     animate: {
       "5-480p": 19, "5-720p": 29,
@@ -1318,6 +1319,12 @@ promptCard.style.display = opening ? 'none' : 'block';
   function estimatePrice() {
     const title = document.querySelector('.trend.active')?.querySelector('b')?.textContent || '';
     const tariff = getPricingMode(activeMode, title);
+    const long = durationBox.querySelector('option[value="15"]');
+    if (tariff === 'custom' && !long) durationBox.add(new Option('15 секунд', '15'));
+    if (tariff !== 'custom' && long) {
+      if (durationBox.value === '15') durationBox.value = '12';
+      long.remove();
+    }
     const seconds = Number(durationBox.value);
     const quality = qualityBox.value;
     const price = prices[tariff][`${seconds}-${quality}`];
