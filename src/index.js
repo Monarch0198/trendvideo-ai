@@ -1,4 +1,7 @@
-import { canInvoice, confirmedDuration, pollBudget } from "./budget.mjs";
+import { Buffer } from "node:buffer";
+import { configured, enqueue, loadPayload, callback, callbackPath } from './jobs.mjs';
+import { take, Busy, checkLimit } from './limits.mjs';
+import { canInvoice, pollBudget } from "./budget.mjs";
 import { epochSeconds } from "./sql-time.mjs";
 import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
@@ -18,7 +21,8 @@ const PRICES = {
     "5-480p": 49, "5-720p": 89,
     "8-480p": 79, "8-720p": 139,
     "10-480p": 99, "10-720p": 169,
-    "12-480p": 119, "12-720p": 199
+    "12-480p": 119, "12-720p": 199,
+    "15-480p": 149, "15-720p": 269
   },
   animate: {
     "5-480p": 19, "5-720p": 29,
@@ -93,7 +97,7 @@ function makeToken() {
 
 // This switch stops new paid jobs independently of checkout and callbacks.
 function generationEnabled(env) {
-  return env.PAID_GENERATION_ENABLED === "true" && Boolean(env.MIXMEDIA_API_KEY);
+  return env.PAID_GENERATION_ENABLED === "true" && Boolean(env.MIXMEDIA_API_KEY) && configured(env);
 }
 
 function checkoutSettings(env) {
@@ -175,7 +179,7 @@ async function createOrder(request, env) {
     return json({ error: "Неизвестный режим видео" }, 400, origin);
   }
 
-  if (!ALLOWED_DURATIONS.has(duration)) {
+  if (!(ALLOWED_DURATIONS.has(duration) || (mode === 'custom' && duration === 15))) {
     return json({ error: "Неверная длительность" }, 400, origin);
   }
 
@@ -203,9 +207,6 @@ async function createOrder(request, env) {
   if (!test) {
     if (body.consentAccepted !== true) {
       return json({ error: "Подтвердите согласие с офертой и ознакомление с политикой конфиденциальности." }, 400, origin);
-    }
-    if (!confirmedDuration(env, mode, duration)) {
-      return json({ error: "Поддержка этой длительности уточняется. Выберите 5 или 10 секунд. Оплата не запускалась." }, 409, origin);
     }
     if (!await canInvoice(env)) {
       return json({ error: "Оплата временно недоступна. Попробуйте позже." }, 503, origin);
@@ -336,7 +337,7 @@ async function createTestOrder(request, env) {
   }
 
   if (!Object.hasOwn(PRICES, mode) ||
-      !ALLOWED_DURATIONS.has(duration) ||
+      !(ALLOWED_DURATIONS.has(duration) || (mode === 'custom' && duration === 15)) ||
       !ALLOWED_RESOLUTIONS.has(resolution) ||
       !prompt || prompt.length > 5000) {
     return json({ error: "Проверьте параметры заказа" }, 400, origin);
@@ -415,7 +416,7 @@ async function validateGeneration(request, env) {
     return json({ error: "Неизвестный режим видео" }, 400, origin);
   }
 
-  if (!ALLOWED_DURATIONS.has(duration)) {
+  if (!(ALLOWED_DURATIONS.has(duration) || (mode === 'custom' && duration === 15))) {
     return json({ error: "Неверная длительность" }, 400, origin);
   }
 
@@ -484,7 +485,14 @@ async function getOrder(request, env) {
 
   if (!order) return json({ error: "Заказ не найден" }, 404, origin);
 
+  const canRetry = order.status === 'failed' && order.payment_provider === 'robokassa' &&
+    generationEnabled(env) && Boolean(await env.DB.prepare(`
+      SELECT 1 FROM mm_tasks WHERE order_id=? AND task=? AND refund_verified IS NOT NULL
+       AND length(technical_ticket)>0 AND retry_attempt IS NULL
+       AND NOT EXISTS (SELECT 1 FROM mm_tasks WHERE order_id=? AND retry_attempt IS NOT NULL)
+    `).bind(id,order.generation_task_id,id).first());
   const response = json({
+    canRetry,
     orderId: order.id,
     test: ["robokassa_test", "test"].includes(order.payment_provider),
     generationEnabled: generationEnabled(env),
@@ -620,13 +628,16 @@ function pendingStart(origin, status = 409) {
 }
 
 // Never follow a redirect with credentials or replay a paid POST.
-async function mixMedia(path, apiKey, options = {}) {
+async function mixMedia(path, env, kind, options = {}) {
+  const apiKey = env.MIXMEDIA_API_KEY;
+  if (kind !== 'create') await take(env.DB, kind);
   const response = await fetch(`https://mixmedia.tech/api/v1/${path}`, {
     ...options,
     headers: { ...options.headers, Authorization: `Bearer ${apiKey}` },
     redirect: "manual",
     signal: AbortSignal.timeout(30_000)
   });
+  await checkLimit(env.DB,kind,response);
   if (!response.ok) throw new Error("MixMedia request failed");
   const data = await response.json();
   if (!data || typeof data !== "object" || Array.isArray(data) ||
@@ -689,18 +700,20 @@ async function startGeneration(request, env) {
     }, 403, origin);
   }
 
-  if (order.generation_task_id && ["generating", "completed", "failed"].includes(order.status)) {
+  const retry = body.confirmRetry === true && order.status === 'failed' &&
+    Boolean(order.generation_task_id) && body.failedTask === order.generation_task_id;
+  if (!retry && order.generation_task_id && ["generating", "completed", "failed"].includes(order.status)) {
     return json({
       requestId: order.generation_task_id,
       status: order.status === "generating" ? "IN_PROGRESS" : order.status.toUpperCase()
     }, 200, origin);
   }
 
-  if (order.status === "generating" || order.generation_task_id != null) {
+  if (!retry && (order.status === "generating" || order.generation_task_id != null)) {
     return pendingStart(origin);
   }
 
-  if (order.status !== "paid") {
+  if (!retry && order.status !== "paid") {
     return json({
       error: "Сначала необходимо оплатить заказ"
     }, 402, origin);
@@ -744,26 +757,56 @@ async function startGeneration(request, env) {
 
   // Claim the paid order atomically before any external request.
   // Reuse the existing 'generating' status; a null task ID means submission
-  // is pending or uncertain. Only this request may initiate a paid task.
+  // is pending or uncertain. Only the leased queue owner can submit.
   const attempt = crypto.randomUUID();
-  const claim = await env.DB.prepare(`
+  if (retry && !await canInvoice(env)) return json({ status: 'RETRY_PAUSED' },409,origin);
+  const claim = env.DB.prepare(`
     UPDATE orders
-    SET status = 'generating', updated_at = datetime('now'),
-        generation_attempt_id = ?, generation_phase = 'preparing',
-        generation_started_at = datetime('now'), submission_started_at = NULL
-    WHERE id = ? AND status = 'paid'
-      AND generation_task_id IS NULL AND payment_provider = 'robokassa'
-      AND amount_kopecks = ? AND video_mode = ? AND duration = ? AND resolution = ?
+    SET status='generating', updated_at=datetime('now'),
+        generation_attempt_id=?, generation_phase='preparing',
+        generation_started_at=datetime('now'), submission_started_at=NULL
+        ${retry ? ', generation_task_id=NULL' : ''}
+    WHERE id=? AND ${retry ? `status='failed' AND generation_task_id=?
+        AND EXISTS(SELECT 1 FROM mm_tasks WHERE order_id=orders.id AND task=orders.generation_task_id
+          AND refund_verified IS NOT NULL AND length(technical_ticket)>0 AND retry_attempt IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM mm_tasks WHERE order_id=orders.id AND retry_attempt IS NOT NULL)`
+        : "status='paid' AND generation_task_id IS NULL"}
+      AND payment_provider='robokassa' AND amount_kopecks=? AND video_mode=? AND duration=? AND resolution=?
       AND EXISTS (
         SELECT 1 FROM order_access_tokens
-        WHERE order_id = orders.id AND token_hash = ? AND ${epochSeconds("expires_at")} > unixepoch()
-      )
-  `).bind(attempt, orderId, paidKopecks, order.video_mode, order.duration, order.resolution, hash(accessToken)).run();
+        WHERE order_id=orders.id AND token_hash=? AND ${epochSeconds("expires_at")} > unixepoch()
+      ) RETURNING id
+  `).bind(attempt,orderId,...(retry ? [order.generation_task_id] : []),
+    paidKopecks,order.video_mode,order.duration,order.resolution,hash(accessToken));
+  try {
+    if (!await enqueue(env,claim,orderId,attempt,{ images, prompt })) return pendingStart(origin);
+  } catch (error) {
+    if (retry && String(error).includes('MIXMEDIA_UNAVAILABLE')) {
+      return json({ status: 'RETRY_PAUSED' },409,origin);
+    }
+    throw error;
+  }
+  return dispatchJob(env,attempt,origin);
+}
 
-  if (claim.meta?.changes !== 1) return pendingStart(origin);
-
+async function dispatchJob(env, attempt, origin) {
+  const owner = crypto.randomUUID();
+  const lease = await env.DB.prepare(`
+    UPDATE mm_queue SET owner=?, lease=unixepoch()+120
+    WHERE attempt=? AND due<=unixepoch() AND lease<=unixepoch() AND expires>unixepoch()
+    RETURNING order_id
+  `).bind(owner,attempt).first();
+  if (!lease) return pendingStart(origin);
+  const orderId = lease.order_id;
+  const order = await env.DB.prepare(`
+    SELECT video_mode,duration,resolution FROM orders WHERE id=? AND generation_attempt_id=?
+      AND payment_provider='robokassa' AND status='generating' AND generation_task_id IS NULL
+      AND submission_started_at IS NULL AND generation_phase='preparing'
+  `).bind(orderId,attempt).first();
+  if (!order) return pendingStart(origin);
   let submissionAttempted = false;
   try {
+    const { images, prompt } = await loadPayload(env,attempt);
     const uploadedImages = [];
 
     for (const dataUrl of images) {
@@ -772,10 +815,7 @@ async function startGeneration(request, env) {
       );
 
       const mime = match[1].toLowerCase();
-      const binary = Uint8Array.from(
-        atob(match[2]),
-        c => c.charCodeAt(0)
-      );
+      const binary = Buffer.from(atob(match[2]), 'latin1');
 
       const ext = mime === "jpeg" ? "jpg" : mime;
 
@@ -786,7 +826,7 @@ async function startGeneration(request, env) {
         `photo.${ext}`
       );
 
-      const uploadData = await mixMedia("files/upload", env.MIXMEDIA_API_KEY, {
+      const uploadData = await mixMedia("files/upload", env, "upload", {
         method: "POST",
         body: file
       });
@@ -821,17 +861,22 @@ async function startGeneration(request, env) {
     // a timeout or ambiguous provider response may hide an accepted paid job.
     // Commit the irreversible boundary before making the paid request.
     // A worker resumed after manual reconciliation must not submit or unlock.
+    const payload = JSON.stringify({ model, input, callBackUrl: "https://trendvideo-ai.ru" + callbackPath });
+    await take(env.DB,'create');
     const transition = await env.DB.prepare(`
       UPDATE orders SET generation_phase = 'submitting', submission_started_at = datetime('now')
       WHERE id = ? AND generation_attempt_id = ? AND generation_phase = 'preparing'
         AND status = 'generating' AND generation_task_id IS NULL
-    `).bind(orderId, attempt).run();
-    if (transition.meta?.changes !== 1) return pendingStart(origin);
+        AND submission_started_at IS NULL AND EXISTS (
+          SELECT 1 FROM mm_queue WHERE attempt=? AND owner=? AND lease>unixepoch() AND expires>unixepoch()
+        ) RETURNING id
+    `).bind(orderId,attempt,attempt,owner).first();
+    if (!transition) return pendingStart(origin);
     submissionAttempted = true;
-    const createData = await mixMedia("jobs/createTask", env.MIXMEDIA_API_KEY, {
+    const createData = await mixMedia("jobs/createTask", env, "create", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, input })
+      headers: { "Content-Type": "application/json", "Idempotency-Key": attempt },
+      body: payload
     });
     const taskId = createData.data?.taskId || createData.taskId;
     if (typeof taskId !== "string" || !taskId.trim()) {
@@ -846,8 +891,9 @@ async function startGeneration(request, env) {
         WHERE id = ? AND status = 'generating'
           AND generation_task_id IS NULL AND generation_attempt_id = ?
           AND generation_phase = 'submitting'
-      `).bind(taskId, orderId, attempt).run();
-      if (saved.meta?.changes !== 1) {
+        RETURNING id
+      `).bind(taskId, orderId, attempt).first();
+      if (!saved) {
         throw new Error("Generation task was not saved");
       }
     } catch {
@@ -861,8 +907,13 @@ async function startGeneration(request, env) {
       requestId: taskId,
       status: "IN_QUEUE"
     }, 200, origin);
-  } catch {
+  } catch (error) {
     if (submissionAttempted) return pendingStart(origin, 502);
+    if (error instanceof Busy) {
+      await env.DB.prepare('UPDATE mm_queue SET lease=0,due=unixepoch()+60 WHERE attempt=? AND owner=?')
+        .bind(attempt,owner).run();
+      return json({status:'QUEUED'},202,origin);
+    }
 
     // Only the owner of the claim can reach this branch, before createTask.
     // Never use a timer to reopen a possibly submitted order.
@@ -874,8 +925,9 @@ async function startGeneration(request, env) {
         WHERE id = ? AND status = 'generating'
           AND generation_task_id IS NULL AND generation_attempt_id = ?
           AND generation_phase = 'preparing' AND submission_started_at IS NULL
-      `).bind(orderId, attempt).run();
-      if (released.meta?.changes !== 1) return pendingStart(origin, 503);
+          AND EXISTS (SELECT 1 FROM mm_queue WHERE attempt=? AND owner=?) RETURNING id
+      `).bind(orderId, attempt,attempt,owner).first();
+      if (!released) return pendingStart(origin, 503);
     } catch {
       return pendingStart(origin, 503);
     }
@@ -959,18 +1011,22 @@ async function generationStatus(request, env) {
     return json({ status: "COMPLETED", videoUrl: order.video_url }, 200, origin);
   }
   if (!env.MIXMEDIA_API_KEY) return json({ error: "Сервис недоступен" }, 503, origin);
+  return checkTask(env,orderId,order,origin);
+}
+
+async function checkTask(env,orderId,order,origin) {
   let data;
   try {
     data = await mixMedia(
       `jobs/recordInfo?taskId=${encodeURIComponent(order.generation_task_id)}`,
-      env.MIXMEDIA_API_KEY
+      env, "read"
     );
   } catch {
     return json({ error: "Не удалось проверить статус генерации" }, 502, origin);
   }
 
   const task = data.data || data;
-  if (task.taskId != null && task.taskId !== order.generation_task_id) {
+  if (task.taskId !== order.generation_task_id) {
     return json({ error: "Сервис вернул другое задание. Обратитесь в поддержку." }, 502, origin);
   }
   const state = String(task.state || task.status || "").toLowerCase();
@@ -980,6 +1036,12 @@ async function generationStatus(request, env) {
       return json({ error: "Статус заказа изменился. Обновите страницу." }, 409, origin);
     }
 
+    if (task.state === 'fail' && task.refunded === true && task.creditsConsumed === 0 && task.costUsd === 0) {
+      await env.DB.prepare(`
+        UPDATE mm_tasks SET refund_verified=unixepoch() WHERE task=? AND order_id=? AND refund_verified IS NULL
+          AND EXISTS (SELECT 1 FROM orders WHERE id=? AND generation_task_id=? AND status='failed')
+      `).bind(task.taskId,orderId,orderId,task.taskId).run();
+    }
     return json({
       status: "FAILED",
       error: "Ошибка генерации. Обратитесь в поддержку."
@@ -1071,11 +1133,51 @@ async function sendSupportMessage(request, env) {
   return json({ success: true, ok: true }, 200, origin);
 }
 
+// The browser may disappear at any point after the enqueue transaction.
+// Lease expiry permits another upload worker, never a second paid submission.
+async function drain(env) {
+  const db = env.DB;
+  await db.prepare('DELETE FROM mm_slots WHERE at_s<unixepoch()-61').run();
+  await db.prepare(`
+    UPDATE orders SET status='paid',generation_phase=NULL,generation_attempt_id=NULL,
+      generation_started_at=NULL,updated_at=datetime('now')
+    WHERE status='generating' AND generation_phase='preparing' AND submission_started_at IS NULL
+      AND generation_task_id IS NULL AND generation_attempt_id IN (
+        SELECT attempt FROM mm_queue WHERE expires<=unixepoch()
+      )
+  `).run();
+  await db.prepare('UPDATE orders SET video_url=NULL WHERE video_url_until<=unixepoch() AND video_url IS NOT NULL').run();
+  if (!env.MIXMEDIA_API_KEY) return;
+  const checks = await db.prepare(`
+    UPDATE mm_tasks SET next_check=unixepoch()+CASE WHEN failed_at IS NULL THEN 45 ELSE 900 END WHERE task IN (
+      SELECT t.task FROM mm_tasks t JOIN orders o ON o.id=t.order_id AND o.generation_task_id=t.task
+      WHERE o.payment_provider='robokassa' AND t.next_check<=unixepoch()
+        AND (o.status='generating' OR (o.status='failed' AND t.refund_verified IS NULL
+          AND t.failed_at BETWEEN unixepoch()-86400 AND unixepoch()-300))
+      ORDER BY (o.status='generating') DESC,t.next_check,t.rowid LIMIT 20
+    ) RETURNING task,order_id
+  `).all();
+  for (let i=0;i<checks.results.length;i+=4) {
+    await Promise.allSettled(checks.results.slice(i,i+4).map(t =>
+      checkTask(env,t.order_id,{generation_task_id:t.task},'*')));
+  }
+  if (!generationEnabled(env)) return;
+  const jobs = await db.prepare(`
+    SELECT attempt FROM mm_queue WHERE lease<=unixepoch() AND due<=unixepoch()
+    ORDER BY due,rowid LIMIT 6
+  `).all();
+  for (const job of jobs.results) await dispatchJob(env,job.attempt,'*');
+}
+
 export default {
   async scheduled(_event, env) {
-    if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
+    try {
+      if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
+    } finally {
+      await drain(env);
+    }
   },
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -1091,6 +1193,7 @@ export default {
     }
 
     try {
+      if (path === callbackPath) return await callback(request,env);
       if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
       if (path === "/api/checkout-config") return await checkoutConfig(request, env);
       if (path === "/api/create-order") return await createOrder(request, env);
@@ -1099,7 +1202,13 @@ export default {
       if (path === "/api/test-order") return await createTestOrder(request, env);
       if (path === "/api/validate-generation") return await validateGeneration(request, env);
       if (path === "/api/robokassa-result") return await robokassaResult(request, env);
-      if (path === "/api/start-generation") return await startGeneration(request, env);
+      if (path === "/api/start-generation") {
+        // Keep the in-flight response and task linkage alive on disconnect.
+        // The persisted queue also survives expiry of the waitUntil window.
+        const running = startGeneration(request, env);
+        ctx.waitUntil(running.then(() => {}, () => {}));
+        return await running;
+      }
       if (path === "/api/generation-status") return await generationStatus(request, env);
       if (path === "/api/support") return await sendSupportMessage(request, env);
 

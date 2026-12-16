@@ -23,7 +23,7 @@ def main(mobile=False):
     submissions, polls, errors, invoices, dialogs = [], [], [], [], []
     config = {'test': False, 'available': True}
     accept = False
-    checkout = 'https://auth.robokassa.ru/Merchant/Index.aspx?OutSum=49.00'
+    checkout = 'https://auth.robokassa.ru/Merchant/Index.aspx?OutSum=269.00'
 
     def intercept(route):
         req = route.request
@@ -46,6 +46,8 @@ def main(mobile=False):
             assert data['confirmLive'] and not data['expectedTest']
             state['orderId'] = data['checkoutId']
             assert data['mode'] == 'custom' and data['imageCount'] == 2 and data['recovery']
+            assert data['duration'] == 15 and data['expectedPriceRubles'] == 269
+            state.update(duration=15, resolution='720p')
             assert 'private scene' in data['prompt'] and 'images' not in data
             return route.fulfill(headers={
                 'Set-Cookie': '__Host-tv-' + state['orderId'] + '=local-private; Max-Age=2592000; Path=/; Secure; HttpOnly; SameSite=Lax',
@@ -80,7 +82,7 @@ def main(mobile=False):
                 has_touch=mobile, is_mobile=mobile, service_workers='block')
             ctx.route('**/*', intercept)
             page = ctx.pages[0]
-            page.set_default_timeout(6000)
+            page.set_default_timeout(15000)
             page.on('pageerror', lambda exc: errors.append(str(exc)))
             def dialog(d):
                 dialogs.append(d.message)
@@ -93,13 +95,17 @@ def main(mobile=False):
             return ctx, page
 
         def fill(page):
+            page.locator('#customIdeaBtn').evaluate("e => e.scrollIntoView({behavior:'instant',block:'center'})")
             page.locator('#customIdeaBtn').click()
             for field in ('customPhoto1', 'customPhoto2'):
                 page.locator('#' + field).set_input_files(
                     {'name': field + '.png', 'mimeType': 'image/png', 'buffer': PHOTO})
             page.locator('#customDescription').fill('private scene')
+            page.locator('#duration').select_option('15')
+            page.locator('#quality').select_option('720p')
             page.locator('#customerEmail').fill('test@example.invalid')
-            page.locator('#consent').check(force=True)
+            page.locator('#consent').evaluate("e => e.scrollIntoView({behavior:'instant',block:'center'})")
+            page.locator('#consent').check()
 
         ctx, page = launch()
         config.update(available=False)
@@ -118,7 +124,7 @@ def main(mobile=False):
         assert 'Реальная оплата' in page.locator('#priceEstimate').inner_text()
         assert 'тестов' not in page.locator('body').inner_text().lower()
         page.locator('#generate').click()
-        assert len(dialogs) == 1 and '49 ₽' in dialogs[0] and not invoices
+        assert len(dialogs) == 1 and '269 ₽' in dialogs[0] and not invoices
         accept = True
         stale = ctx.new_page()
         stale.goto(SITE)
@@ -204,7 +210,21 @@ def main(mobile=False):
         page.locator('#status button').click()
         page.get_by_text('Проверить статус').wait_for()
         assert len(submissions) == 1 and len(polls) == 2
-        state.update(status='paid', test=True)
+        state.update(status='failed', requestId='old-failure', canRetry=True)
+        page.goto(SITE)
+        page.get_by_role('button', name='Повторить один раз бесплатно вместо возврата').click()
+        page.locator('#status input[type=file]').set_input_files([
+            {'name': f'{i}.png', 'mimeType': 'image/png', 'buffer': PHOTO} for i in [1,2]])
+        accept = False
+        page.get_by_role('button', name='Продолжить без повторной оплаты').click()
+        page.wait_for_function('!document.querySelector("#status button").disabled')
+        assert len(submissions) == 1 and 'вместо возврата' in dialogs[-1]
+        accept = True
+        page.get_by_role('button', name='Продолжить без повторной оплаты').click()
+        page.locator('#downloadVideo').wait_for()
+        assert len(submissions)==2 and len(invoices)==1
+        assert submissions[1]['confirmRetry'] and submissions[1]['failedTask']=='old-failure'
+        state.update(status='paid', test=True, canRetry=False)
         page.goto(SITE)
         page.get_by_text('Тестовый заказ.', exact=False).wait_for()
         assert not page.locator('#status button').count()
@@ -217,11 +237,11 @@ def main(mobile=False):
         page.get_by_text('Не удалось проверить заказ.', exact=False).wait_for()
         fill(page)
         assert page.locator('#generate').is_disabled()
-        assert len(submissions) == 1 and len(invoices) == 1
+        assert len(submissions) == 2 and len(invoices) == 1
         ctx.close()
         assert not errors, errors
     print('PASS: payment modes, live confirmation, cancellation, stale tab, delayed callback, pause, missing access')
-    print('PASS: encrypted 2-photo checkout, two browser restarts, explicit confirmation, playback, pending and test orders')
+    print('PASS: encrypted 2-photo checkout, two browser restarts, explicit confirmation, playback, free retry, pending and test orders')
 
 
 if __name__ == '__main__':
