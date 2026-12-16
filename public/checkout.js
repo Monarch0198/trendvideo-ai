@@ -1,5 +1,7 @@
 (() => {
   'use strict';
+  // Offer, privacy policy and separate consent document Git blob versions, in that order.
+  const consentVersion = '074d11971c66c8d971502d0ea7098779cdf03c85:672b6c090ef451ed5d76ee4c86bd6b7dc3b8e608:78ce32829c4ece278ec3e6468c29251008e62f90';
   const store = globalThis.orderStore;
   const latest = () => store?.recent()[0]?.id;
   const initial = latest();
@@ -77,10 +79,12 @@
       }
       const consentAccepted = document.getElementById('consent')?.checked === true;
       if (!consentAccepted) throw new Error('Подтверди согласие с офертой и политикой конфиденциальности.');
+      const personalDataConsentAccepted = document.getElementById('personalDataConsent')?.checked === true;
+      if (!personalDataConsentAccepted) throw new Error('Подтверди отдельное согласие на обработку персональных данных.');
       const checkoutId = crypto.randomUUID();
       const response = await fetch('/api/create-order', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ ...order, recovery: true, checkoutId, consentAccepted, expectedTest: test, confirmLive: !test })
+        body: JSON.stringify({ ...order, recovery: true, checkoutId, consentAccepted, personalDataConsentAccepted, consentVersion, expectedTest: test, confirmLive: !test })
       });
       const submitted = await response.json();
       if (!response.ok) throw new Error(submitted.error || 'Не удалось создать заказ.');

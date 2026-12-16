@@ -929,6 +929,16 @@ footer {
       <a href="/privacy.html" target="_blank" style="color:#c084fc;text-decoration:underline;">политикой конфиденциальности</a>.
     </span>
   </label>
+  <label style="margin-top:12px;display:flex;align-items:flex-start;gap:11px;cursor:pointer;font-size:14px;line-height:1.55;color:#eee;">
+    <input
+      type="checkbox"
+      id="personalDataConsent"
+      style="appearance:auto;-webkit-appearance:checkbox;width:19px;min-width:19px;height:19px;flex:0 0 19px;margin:2px 0 0;padding:0;border:0;border-radius:4px;background:transparent;box-shadow:none;accent-color:#a855f7;cursor:pointer;"
+    >
+    <span>
+      Даю отдельное <a href="/consent.html" target="_blank" rel="noopener" style="color:#c084fc;text-decoration:underline;">согласие на обработку персональных данных</a>, включая фотографии, для оформления заказа и создания видео.
+    </span>
+  </label>
 </div>
 <div style="margin-top:16px">
   <label class="label" for="customerEmail">Твоя электронная почта</label>
@@ -1107,12 +1117,13 @@ function updateGenerateButton() {
   const consent = document.getElementById('consent');
 const customerEmail = document.getElementById('customerEmail');
 const validEmail = customerEmail && customerEmail.checkValidity() && customerEmail.value.trim();
-generate.disabled = !window.checkoutGate?.ready() || !ready || busy || !consent?.checked || !validEmail;
+generate.disabled = !window.checkoutGate?.ready() || !ready || busy || !consent?.checked || !document.getElementById('personalDataConsent')?.checked || !validEmail;
 }
  const consentCheckbox = document.getElementById('consent');
 if (consentCheckbox) {
   consentCheckbox.addEventListener('change', updateGenerateButton);
 }
+document.getElementById('personalDataConsent')?.addEventListener('change', updateGenerateButton);
   const customerEmail = document.getElementById('customerEmail');
 customerEmail.addEventListener('input', updateGenerateButton);
   function setupLocalPhotoPreview(inputId) {
@@ -1843,6 +1854,10 @@ if (!consent || !consent.checked) {
   throw new Error('Подтверди согласие с офертой и политикой конфиденциальности.');
 }
 
+if (!document.getElementById('personalDataConsent')?.checked) {
+  throw new Error('Подтверди отдельное согласие на обработку персональных данных.');
+}
+
 if (!window.orderStore || !window.isSecureContext || !window.crypto?.subtle) {
   throw new Error('Безопасное сохранение недоступно. Открой сайт по HTTPS и обнови страницу.');
 }
@@ -1960,6 +1975,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   <p>
     <a href="/privacy.html" style="color:inherit;">Политика конфиденциальности</a>
   </p>
+  <p><a href="/consent.html" style="color:inherit;">Согласие на обработку персональных данных</a></p>
   <p>По вопросам: trendvideo.support@gmail.com</p>
   </footer>
 </body></html>

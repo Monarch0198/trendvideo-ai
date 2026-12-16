@@ -88,7 +88,7 @@ async function setupSchema(db, beforeMigration) {
 }
 
 async function setupBudget(database) {
-  for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql']) {
+  for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql','0005_order_consents.sql']) {
     const sql = readFileSync('migrations/'+name, 'utf8');
     for (const statement of sql.split('-- statement')) {
       await database.prepare(statement.replace(/^--.*$/gm, '').trim()).run();
@@ -591,7 +591,7 @@ test('recovery: simulated live checkout is server-only and uses separate signatu
     await tick(local);
     const order = { mode: 'standard', duration: 5, resolution: '480p', email: 'local@example.invalid',
       expectedPriceRubles: 29, prompt: 'example', imageCount: 1, test: true,
-      expectedTest: false, confirmLive: true, consentAccepted: true, checkoutId: crypto.randomUUID() };
+      expectedTest: false, confirmLive: true, consentAccepted: true, personalDataConsentAccepted: true, consentVersion: '074d11971c66c8d971502d0ea7098779cdf03c85:672b6c090ef451ed5d76ee4c86bd6b7dc3b8e608:78ce32829c4ece278ec3e6468c29251008e62f90', checkoutId: crypto.randomUUID() };
     const create = recovery => local.dispatchFetch(site + '/api/create-order', {
       method: 'POST', headers: { Origin: site, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...order, recovery })
@@ -638,7 +638,7 @@ const liveFixture = { ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign'
 function liveInvoice() {
   return { recovery: true, mode: 'standard', duration: 5, resolution: '480p', prompt: 'local',
     expectedPriceRubles: 29, imageCount: 1, email: 'buyer@example.invalid',
-    expectedTest: false, confirmLive: true, consentAccepted: true, checkoutId: crypto.randomUUID() };
+    expectedTest: false, confirmLive: true, consentAccepted: true, personalDataConsentAccepted: true, consentVersion: '074d11971c66c8d971502d0ea7098779cdf03c85:672b6c090ef451ed5d76ee4c86bd6b7dc3b8e608:78ce32829c4ece278ec3e6468c29251008e62f90', checkoutId: crypto.randomUUID() };
 }
 function api(worker, path, data) {
   return worker.dispatchFetch(site + '/api/' + path, {
@@ -669,6 +669,12 @@ test('checkout: simulated live requires explicit confirmation and consistent mod
       assert.equal((await create(body)).status, 409);
     }
     for (const checkoutId of [undefined, 'invalid', null]) assert.equal((await create({ checkoutId })).status, 400);
+    for (const body of [{ consentAccepted: false }, { consentAccepted: undefined }, { personalDataConsentAccepted: false }, { personalDataConsentAccepted: undefined }, { personalDataConsentAccepted: 'true' }]) {
+      assert.equal((await create(body)).status, 400);
+    }
+    for (const consentVersion of [undefined, 'obsolete']) assert.equal((await create({ consentVersion })).status, 409);
+    assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM orders').first()).n, 0);
+    assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM order_consents').first()).n, 0);
     const responses = await Promise.all(Array.from({ length: 8 }, () => create({})));
     assert.equal(responses.filter(response => response.status === 200).length, 1);
     const repeated = responses.filter(response => response.status === 409);
@@ -679,6 +685,15 @@ test('checkout: simulated live requires explicit confirmation and consistent mod
     }
     assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM orders').first()).n, 1);
     assert.equal((await database.prepare('SELECT COUNT(*) AS n FROM order_access_tokens').first()).n, 1);
+    const accepted = await database.prepare('SELECT * FROM order_consents').all();
+    assert.equal(accepted.results.length, 1);
+    const evidence = accepted.results[0];
+    assert.equal(evidence.order_id, invoice.checkoutId);
+    assert.equal(evidence.document_version, invoice.consentVersion);
+    assert.equal(evidence.purpose, 'video_order');
+    assert.equal(evidence.offer_accepted, 1);
+    assert.equal(evidence.data_accepted, 1);
+    assert.ok(evidence.accepted_at > 0);
     assert.deepEqual(calls, []);
   } finally { await worker.dispose(); }
 });

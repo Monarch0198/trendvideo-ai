@@ -71,7 +71,7 @@ def check(browser, width, height):
         assert loc('#trends .trend:visible').count() == count
     loc('.tv-filter button').first.click()
 
-    for doc in ['oferta', 'privacy']:
+    for doc in ['oferta', 'privacy', 'consent']:
         link = loc(f'label a[href="/{doc}.html"]')
         assert link.is_visible() and loc(f'footer a[href="/{doc}.html"]').is_visible()
         with page.expect_popup() as popup:
@@ -84,6 +84,7 @@ def check(browser, width, height):
         child.close()
     assert 'Поликарпова Надежда Николаевна' in loc('footer').inner_text()
     assert not loc('#consent').is_checked()
+    assert not loc('#personalDataConsent').is_checked()
     loc('#customerEmail').fill('client@example.invalid')
 
     def upload(field):
@@ -107,6 +108,8 @@ def check(browser, width, height):
         assert [body[k] for k in ('mode', 'duration', 'resolution', 'imageCount', 'expectedPriceRubles')] == [
             mode, seconds, resolution, count, price]
         assert body['expectedTest'] and not body['confirmLive'] and 'images' not in body
+        assert body['consentAccepted'] is True and body['personalDataConsentAccepted'] is True
+        assert body['consentVersion'] == '074d11971c66c8d971502d0ea7098779cdf03c85:672b6c090ef451ed5d76ee4c86bd6b7dc3b8e608:78ce32829c4ece278ec3e6468c29251008e62f90'
         return body['prompt']
 
     for i, card in enumerate(cards.all()):
@@ -114,6 +117,8 @@ def check(browser, width, height):
         if i == 0:
             assert loc('#generate').is_disabled() and not orders
             loc('#consent').check()
+            assert loc('#generate').is_disabled() and not orders
+            loc('#personalDataConsent').check()
         else:
             upload('photo')
         if i in (5, 6):
@@ -161,6 +166,9 @@ def check(browser, width, height):
             for resolution in ('480p', '720p'):
                 tariff = 'custom' if seconds == 15 else mode
                 submit(tariff, 2 if mode == 'custom' else 1, seconds, resolution)
+    loc('#personalDataConsent').uncheck()
+    assert loc('#generate').is_disabled()
+    loc('#personalDataConsent').check()
     loc('#consent').uncheck()
     assert loc('#generate').is_disabled()
     assert not errors, errors

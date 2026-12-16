@@ -106,6 +106,7 @@ def main(mobile=False):
             page.locator('#customerEmail').fill('test@example.invalid')
             page.locator('#consent').evaluate("e => e.scrollIntoView({behavior:'instant',block:'center'})")
             page.locator('#consent').check()
+            page.locator('#personalDataConsent').check()
 
         ctx, page = launch()
         config.update(available=False)

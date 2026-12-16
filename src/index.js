@@ -6,6 +6,8 @@ import { epochSeconds } from "./sql-time.mjs";
 import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 
+// Offer, privacy and separate consent document Git blob versions. Update both clients and server when documents change.
+const CONSENT_VERSION = "074d11971c66c8d971502d0ea7098779cdf03c85:672b6c090ef451ed5d76ee4c86bd6b7dc3b8e608:78ce32829c4ece278ec3e6468c29251008e62f90";
 const MAX_IMAGE_DATA_LENGTH = 5_000_000;
 const ALLOWED_DURATIONS = new Set([5, 8, 10, 12]);
 const ALLOWED_RESOLUTIONS = new Set(["480p", "720p"]);
@@ -208,6 +210,12 @@ async function createOrder(request, env) {
     if (body.consentAccepted !== true) {
       return json({ error: "Подтвердите согласие с офертой и ознакомление с политикой конфиденциальности." }, 400, origin);
     }
+    if (body.personalDataConsentAccepted !== true) {
+      return json({ error: "Подтвердите отдельное согласие на обработку персональных данных." }, 400, origin);
+    }
+    if (body.consentVersion !== CONSENT_VERSION) {
+      return json({ error: "Документы обновились. Обновите страницу и заново подтвердите оба согласия." }, 409, origin);
+    }
     if (!await canInvoice(env)) {
       return json({ error: "Оплата временно недоступна. Попробуйте позже." }, 503, origin);
     }
@@ -249,7 +257,11 @@ async function createOrder(request, env) {
             INSERT INTO order_access_tokens
             (id, order_id, token_hash, expires_at, created_at)
             VALUES (?, ?, ?, datetime('now', '+30 days'), datetime('now'))
-          `).bind(crypto.randomUUID(), orderId, tokenHash)
+          `).bind(crypto.randomUUID(), orderId, tokenHash),
+          ...(!test ? [env.DB.prepare(`
+            INSERT INTO order_consents (order_id, document_version, purpose, accepted_at, offer_accepted, data_accepted)
+            VALUES (?, ?, 'video_order', unixepoch(), 1, 1)
+          `).bind(orderId, CONSENT_VERSION)] : [])
         ]);
         break;
       } catch (error) {
