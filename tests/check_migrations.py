@@ -27,7 +27,9 @@ for table in tables:
     query = f'SELECT {columns} FROM {table} ORDER BY rowid'
     original[query] = db.execute(query).fetchall()
 
-for migration in sorted(Path('migrations').glob('000[1-6]_*.sql')):
+migrations = sorted(Path('migrations').glob('000[1-7]_*.sql'))
+assert [p.name[:4] for p in migrations] == [f'{i:04d}' for i in range(1,8)]
+for migration in migrations:
     db.executescript(migration.read_text())
     assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
     assert not db.execute('PRAGMA foreign_key_check').fetchall()
@@ -48,3 +50,11 @@ db.execute("UPDATE orders SET status='paid' WHERE id='c'")
 assert db.execute("SELECT kind,amount_k,cost_u FROM monitor_events").fetchall()==[('sale',2900,580)]
 db.execute("UPDATE orders SET status='failed' WHERE id='b'")
 assert db.execute("SELECT count(*) FROM monitor_events WHERE kind='failed'").fetchone()==(1,)
+
+for kind, expected in [('table',17), ('index',19), ('trigger',9), ('view',2)]:
+    assert db.execute("SELECT count(*) FROM sqlite_schema WHERE type=? AND sql IS NOT NULL",
+                      (kind,)).fetchone() == (expected,), kind
+assert len(db.execute('PRAGMA table_info(orders)').fetchall()) == 24
+assert [r[1] for r in db.execute('PRAGMA table_info(support_attempts)')] == ['at_s','ip_key','email_key']
+assert db.execute('SELECT count(*) FROM support_attempts').fetchone() == (0,)
+print('Final schema and empty support limiter OK')
