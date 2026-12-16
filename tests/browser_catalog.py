@@ -51,6 +51,12 @@ def check(browser, width, height):
         assert page.url.endswith('#' + anchor) and loc('#'+anchor).is_visible()
     cards = loc('#trends .trend')
     assert cards.count() == 8
+    banner = loc('link[rel="preload"][as="image"]').get_attribute('href')
+    assert banner.startswith('/design/art/banner-') and banner.endswith('.webp')
+    assert banner in loc('.tv-hero').evaluate("e => getComputedStyle(e).backgroundImage")
+    assert all(urlsplit(s).path.startswith('/design/art/') and urlsplit(s).path.endswith('.webp')
+               for s in cards.locator('img').evaluate_all('imgs=>imgs.map(e=>e.src)'))
+    assert cards.locator('img[loading="lazy"][decoding="async"]').count() == 8
     for card in cards.all():
         img = card.locator('img')
         img.scroll_into_view_if_needed()
