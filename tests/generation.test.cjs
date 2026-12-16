@@ -4,7 +4,10 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
-const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
+const sqliteRuntime = process.env.TRENDVIDEO_TEST_RUNTIME === 'sqlite';
+const { Miniflare, convertV4MiniflareOptions } = sqliteRuntime ? {} : require('miniflare');
+const nodeHarness = sqliteRuntime ? require('./node-worker-harness.mjs') : null;
+let restoreMockFetch;
 
 const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
 const site = 'https://trendvideo-ai.ru';
@@ -74,6 +77,9 @@ function localWorker(settings = {}, resourcePersistencePath) {
       ROBOKASSA_PASSWORD_2: 'local-result', ...settings
     }
   };
+  if (sqliteRuntime) {
+    return nodeHarness.createNodeWorker(require('../src/index.js').default, options.bindings, resourcePersistencePath);
+  }
   return new Miniflare({...convertV4MiniflareOptions(options), resourcePersistencePath});
 }
 
@@ -103,12 +109,13 @@ async function tick(worker, scheduledTime = Date.now()) {
 }
 
 before(async () => {
+  if (sqliteRuntime) restoreMockFetch = nodeHarness.installMockFetch(provider);
   mf = localWorker({ PAID_GENERATION_ENABLED: 'true' });
   db = (await mf.getBindings()).DB;
   await setupSchema(db);
   await setupBudget(db);
 });
-after(async () => { await mf?.dispose(); });
+after(async () => { try { await mf?.dispose(); } finally { restoreMockFetch?.(); } });
 
 beforeEach(async () => {
   calls = [];
