@@ -123,8 +123,7 @@
     if (new URL(url).protocol !== 'https:') throw new Error('Invalid video URL');
     const video = document.getElementById('videoResult');
     const link = document.getElementById('downloadVideo');
-    message('Видео готово. Скачай его, пока ссылка доступна.');
-    action('Обновить ссылку без оплаты', () => waitForVideo(orderId, accessToken, false));
+    message('Видео готово. Ссылка поставщика обычно доступна до 24 часов после создания. Сохрани видео сейчас.');
     video.src = url;
     link.href = url;
     link.rel = 'noopener noreferrer';
@@ -137,6 +136,12 @@
       const data = await post('generation-status', { orderId, accessToken, preferSaved });
       if (data.status === 'START_PENDING') return pending();
       if (data.status === 'COMPLETED' && data.videoUrl) return displayVideo(data.videoUrl);
+      if (data.status === 'VIDEO_EXPIRED') {
+        document.getElementById('result').style.display = 'none';
+        document.getElementById('videoResult').removeAttribute('src');
+        document.getElementById('downloadVideo').removeAttribute('href');
+        return message('Срок доступности видео истёк. Повторно платить за этот заказ не нужно. Если требуется помощь, сообщи номер заказа поддержке.', true);
+      }
       if (data.status === 'FAILED') {
         return failed(await lookup(accessToken));
       }

@@ -957,8 +957,8 @@ async function finishGeneration(db, orderId, order, status, videoUrl = null) {
     UPDATE orders
     SET status = ?, updated_at = datetime('now'), video_url = ?,
         video_url_until = CASE WHEN ? IS NULL THEN NULL ELSE unixepoch() + 86400 END
-    WHERE id = ? AND (status = 'generating' OR status = ?) AND generation_task_id = ?
-  `).bind(status, videoUrl, videoUrl, orderId, status, order.generation_task_id).run();
+    WHERE id = ? AND status = 'generating' AND generation_task_id = ?
+  `).bind(status, videoUrl, videoUrl, orderId, order.generation_task_id).run();
   if (saved.meta?.changes === 1) return true;
   const current = await db.prepare(`
     SELECT status FROM orders WHERE id = ? AND generation_task_id = ?
@@ -1020,8 +1020,10 @@ async function generationStatus(request, env) {
     }, 404, origin);
   }
 
-  if (body.preferSaved === true && order.status === "completed" && httpsUrl(order.video_url)) {
-    return json({ status: "COMPLETED", videoUrl: order.video_url }, 200, origin);
+  if (order.status === "completed") {
+    return httpsUrl(order.video_url)
+      ? json({ status: "COMPLETED", videoUrl: order.video_url }, 200, origin)
+      : json({ status: "VIDEO_EXPIRED" }, 200, origin);
   }
   if (!env.MIXMEDIA_API_KEY) return json({ error: "Сервис недоступен" }, 503, origin);
   return checkTask(env,orderId,order,origin);
@@ -1092,10 +1094,9 @@ async function checkTask(env,orderId,order,origin) {
       return json({ error: "Статус заказа изменился. Обновите страницу." }, 409, origin);
     }
 
-    return json({
-      status: "COMPLETED",
-      videoUrl
-    }, 200, origin);
+    // Concurrent status checks must return the first stored completion.
+    const saved = await env.DB.prepare("SELECT video_url FROM orders WHERE id=? AND status='completed' AND generation_task_id=? AND video_url_until>unixepoch()").bind(orderId,order.generation_task_id).first();
+    return httpsUrl(saved?.video_url) ? json({status:"COMPLETED",videoUrl:saved.video_url},200,origin) : json({status:"VIDEO_EXPIRED"},200,origin);
   }
 
   return json({

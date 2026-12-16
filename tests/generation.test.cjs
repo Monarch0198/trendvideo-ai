@@ -64,7 +64,7 @@ async function provider(request) {
 
 function localWorker(settings = {}, resourcePersistencePath) {
   const options = {
-    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs', 'src/budget.mjs','src/limits.mjs','src/jobs.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
+    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs', 'src/budget.mjs','src/limits.mjs','src/jobs.mjs','src/monitor.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
     compatibilityDate: config.compatibility_date,
     compatibilityFlags: config.compatibility_flags,
     d1Databases: ['DB'], outboundService: provider,
@@ -88,7 +88,7 @@ async function setupSchema(db, beforeMigration) {
 }
 
 async function setupBudget(database) {
-  for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql','0005_order_consents.sql']) {
+  for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql','0005_order_consents.sql','0006_operator_monitor.sql']) {
     const sql = readFileSync('migrations/'+name, 'utf8');
     for (const statement of sql.split('-- statement')) {
       await database.prepare(statement.replace(/^--.*$/gm, '').trim()).run();
@@ -115,7 +115,7 @@ beforeEach(async () => {
   polls = 0;
   messages = [];
   mock = { balance: () => balanceReply('99.0000'), notify: () => Response.json({ ok: true }), upload: uploaded, create: accepted, status: () => Response.json({ taskId:'local-task', state: 'running' }) };
-  await db.exec(['DELETE FROM mm_slots','DELETE FROM mm_pause','DELETE FROM mixmedia_holds', 'DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
+  await db.exec(['DELETE FROM monitor_events','DELETE FROM mm_slots','DELETE FROM mm_pause','DELETE FROM mixmedia_holds', 'DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
     'DELETE FROM payment_events', 'DROP TRIGGER IF EXISTS deny_update'].join(';\n'));
   await db.exec("INSERT INTO users(id) VALUES ('fixture')");
   await db.prepare(`INSERT INTO orders
@@ -507,9 +507,9 @@ test('recovery: paid fixture resumes with original prompt and two photos, video 
   assert.deepEqual(types(), ['upload', 'upload', 'create', 'status']);
   await db.prepare('UPDATE orders SET video_url_until=unixepoch()-1 WHERE id=?').bind(id).run();
   mock.status = () => Response.json({ taskId: 'local-task', state: 'success', videoUrl: 'https://example.invalid/updated.mp4' });
-  assert.equal((await poll()).videoUrl, 'https://example.invalid/updated.mp4');
+  assert.equal((await poll()).status, 'VIDEO_EXPIRED');
   assert.equal((await (await launch([photo, photo])).json()).status, 'COMPLETED');
-  assert.deepEqual(types(), ['upload', 'upload', 'create', 'status', 'status']);
+  assert.deepEqual(types(), ['upload', 'upload', 'create', 'status']);
 });
 
 test('recovery: legacy bearer receives a bounded cookie, missing credentials never authorize playback', async () => {
