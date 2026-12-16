@@ -1,4 +1,9 @@
-# TrendVideo AI — обновлённая тестовая версия
+# TrendVideo AI — Cloudflare Worker
+
+Актуальные инструкции для ветки PR №13 — [локальные проверки](tests/README.md) и [порядок запуска](docs/prelaunch-checklist.md). Для формы поддержки нужны миграция 0007 после 0001–0006 и отдельный секрет Worker `SUPPORT_RATE_KEY` из 64 шестнадцатеричных символов. [Лимиты и очистка](docs/support-limits.md).
+
+# Архивная инструкция для тестовой версии Netlify
+
 
 ## Что добавлено
 - Настоящий вызов модели `fal-ai/vidu/q4/image-to-video` через защищённые Netlify Functions.

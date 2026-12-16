@@ -1,11 +1,14 @@
 const CACHE = 'trendvideo-v9';
-const PUBLIC = new Set([
+// Cache the shell on install even if the first page loaded before clients.claim().
+const CORE = [
   '/', '/index.html', '/manifest.webmanifest', '/order-store.js',
   '/checkout.js', '/payment-flow.js', '/design/theme.css',
-  '/design/theme.js', '/design/artwork.js',
+  '/design/theme.js', '/design/artwork.js'
+];
+const PUBLIC = new Set([
+  ...CORE,
   '/rumpel-reference(1).png', '/girl-reference(1).png'
 ]);
-const CORE = ['/', '/index.html', '/manifest.webmanifest'];
 
 // Only public, unparameterized assets. Never store payment return URLs,
 // order pages, API responses, credentials or partial video responses.

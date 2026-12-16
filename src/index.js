@@ -1122,20 +1122,27 @@ async function sendSupportMessage(request, env) {
   if (claim === 'limited') return json({ error: "Слишком много обращений. Повторите попытку позже или напишите на email поддержки." }, 429, origin);
   if (claim !== 'allowed') return json({ error: "Форма поддержки временно недоступна. Напишите на email поддержки." }, 503, origin);
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
-    headers: {
-      Authorization: `Bearer ${env.RESEND_API_KEY}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      from: "TrendVideo AI <onboarding@resend.dev>",
-      to: ["trendvideo.support@gmail.com"],
-      reply_to: email,
-      subject: "Сообщение поддержки TrendVideo AI",
-      text: orderNumber ? `Номер заказа: ${orderNumber}\n\n${message}` : message
-    })
-  });
+  // Workers on this compatibility date support manual redirects. A 3xx
+  // is a failed delivery; never forward credentials or retry ambiguous mail.
+  let response;
+  try {
+    response = await fetch("https://api.resend.com/emails", {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(10000),
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from: "TrendVideo AI <onboarding@resend.dev>",
+        to: ["trendvideo.support@gmail.com"],
+        reply_to: email,
+        subject: "Сообщение поддержки TrendVideo AI",
+        text: orderNumber ? `Номер заказа: ${orderNumber}\n\n${message}` : message
+      })
+    });
+  } catch {
+    return json({ error: "Не удалось подтвердить отправку сообщения. Напишите на email поддержки." }, 502, origin);
+  }
 
   if (!response.ok) return json({ error: "Не удалось отправить сообщение" }, 502, origin);
   return json({ success: true, ok: true }, 200, origin);

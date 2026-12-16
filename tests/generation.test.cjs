@@ -38,7 +38,7 @@ async function provider(request) {
   if (url.href === 'https://api.resend.com/emails' && request.method === 'POST') {
     event.type = 'support';
     event.body = await request.json();
-    return Response.json({ id: 'local' });
+    return mock.mail ? mock.mail() : Response.json({ id: 'local' });
   }
   if (url.origin === 'https://mixmedia.tech' &&
       request.headers.get('authorization') === 'Bearer local-key') {
@@ -1630,4 +1630,71 @@ test('support: oversized and wrong content type rejected without email', async (
     assert.equal(r.status,expected);
   }
   assert.equal(calls.length,0);
+});
+
+function supportRequest(worker, n, email = 'case'+n+'@example.invalid') {
+  return worker.dispatchFetch(site+'/api/support', {
+    method:'POST', headers:{Origin:site, 'Content-Type':'application/json', 'CF-Connecting-IP':'192.0.2.'+n},
+    body:JSON.stringify({email,message:'Synthetic message'})
+  });
+}
+
+test('support: email quota across IPs, normalized case and spaces', async () => {
+  for (let i=1;i<=6;i++) {
+    const email = i%2 ? 'Case@example.invalid' : ' case@EXAMPLE.invalid ';
+    assert.equal((await supportRequest(mf,i,email)).status, i<=5 ? 200 : 429);
+  }
+  assert.equal(calls.length,5);
+});
+
+test('support: global quota and scheduled purge preserve fresh attempts', async () => {
+  for (let i=1;i<=31;i++) assert.equal((await supportRequest(mf,i)).status,i<=30 ? 200 : 429);
+  assert.equal(calls.length,30);
+  await db.exec('UPDATE support_attempts SET at_s=unixepoch()-3700');
+  assert.equal((await supportRequest(mf,1)).status,200);
+  await tick(mf);
+  assert.equal((await db.prepare('SELECT count(*) n FROM support_attempts').first()).n,1);
+});
+
+test('support: missing rate key fails closed before delivery', async () => {
+  const worker = localWorker({ SUPPORT_RATE_KEY:'' });
+  try {
+    const database = (await worker.getBindings()).DB;
+    await setupSchema(database);
+    await setupBudget(database);
+    assert.equal((await supportRequest(worker,1)).status,503);
+    assert.equal(calls.length,0);
+    assert.equal((await database.prepare('SELECT count(*) n FROM support_attempts').first()).n,0);
+  } finally { await worker.dispose(); }
+});
+
+test('support: mail timeout is bounded, consumes one claim, no retry', {timeout:20000}, async () => {
+  const late = Promise.withResolvers();
+  mock.mail = () => late.promise;
+  const then = Date.now();
+  try {
+    const response = await supportRequest(mf,1);
+    assert.equal(response.status,502);
+    assert.ok(Date.now()-then >= 9500 && Date.now()-then < 16000);
+    assert.deepEqual(types(),['support']);
+    assert.equal((await db.prepare('SELECT count(*) n FROM support_attempts').first()).n,1);
+  } finally { late.resolve(Response.json({id:'local'})); }
+});
+
+test('support: missing limiter table does not block payment, scheduler or generation', async () => {
+  await db.exec('ALTER TABLE support_attempts RENAME TO offline_attempts');
+  try {
+    assert.equal((await supportRequest(mf,1)).status,503);
+    await tick(mf);
+    const {invoice} = await checkout();
+    assert.equal((await notifyPayment(invoice,'49.00','local-two')).status,200);
+    assert.equal((await start()).requestId,'local-task');
+    assert.deepEqual(types(),['upload','create']);
+  } finally { await db.exec('ALTER TABLE offline_attempts RENAME TO support_attempts'); }
+});
+
+test('support: mail redirect is rejected without following or retrying', async () => {
+  mock.mail = () => Response.redirect('https://example.invalid/unused',307);
+  assert.equal((await supportRequest(mf,1)).status,502);
+  assert.deepEqual(types(),['support']);
 });

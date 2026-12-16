@@ -71,8 +71,8 @@ test('installation fetches public core without credentials; activation preserves
   const h = harness(); const options = [];
   h.network = async (url, opts) => { options.push(opts); return h.response(); };
   await h.lifecycle('install');
-  assert.equal(h.entries.size, 3);
-  assert.equal(options.length, 3);
+  assert.equal(h.entries.size, 9);
+  assert.equal(options.length, 9);
   assert.ok(options.every(o => o.credentials === 'omit' && o.redirect === 'error'));
   await h.lifecycle('activate');
   assert.deepEqual(h.deleted, ['trendvideo-v8']);
