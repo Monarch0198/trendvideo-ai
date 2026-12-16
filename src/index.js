@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { readSupportBody, claimSupport, purgeSupport } from "./support.mjs";
 import { configured, enqueue, loadPayload, callback, callbackPath } from './jobs.mjs';
 import { take, Busy, checkLimit } from './limits.mjs';
 import { canInvoice, pollBudget } from "./budget.mjs";
@@ -1114,26 +1115,15 @@ async function sendSupportMessage(request, env) {
   if (request.method !== "POST") return json({ error: "Метод не поддерживается" }, 405, origin);
   if (!env.RESEND_API_KEY) return json({ error: "Почта поддержки пока не настроена" }, 503, origin);
 
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: "Неверный формат данных" }, 400, origin);
-  }
-
-  const email = String(body.email || "").trim();
-  const message = String(body.message || "").trim();
-  const orderNumber = String(body.order || "").trim();
-  if (orderNumber && !/^[a-zA-Z0-9_-]{1,100}$/.test(orderNumber)) {
-    return json({ error: "Проверьте номер заказа" }, 400, origin);
-  }
-
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !message || message.length > 5000) {
-    return json({ error: "Проверьте email и текст сообщения" }, 400, origin);
-  }
+  const input = await readSupportBody(request);
+  if (input.status !== 200) return json({ error: "Проверьте формат, размер и поля сообщения" }, input.status, origin);
+  const {email,message,order:orderNumber} = input;
+  const claim = await claimSupport(env,request,email);
+  if (claim === 'limited') return json({ error: "Слишком много обращений. Повторите попытку позже или напишите на email поддержки." }, 429, origin);
+  if (claim !== 'allowed') return json({ error: "Форма поддержки временно недоступна. Напишите на email поддержки." }, 503, origin);
 
   const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
     headers: {
       Authorization: `Bearer ${env.RESEND_API_KEY}`,
       "Content-Type": "application/json"
@@ -1189,6 +1179,7 @@ async function drain(env) {
 
 export default {
   async scheduled(event, env) {
+    try { await purgeSupport(env); } catch { console.warn("Support cleanup unavailable"); }
     try {
       if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
     } finally {

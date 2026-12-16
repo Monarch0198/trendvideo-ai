@@ -27,7 +27,7 @@ for table in tables:
     query = f'SELECT {columns} FROM {table} ORDER BY rowid'
     original[query] = db.execute(query).fetchall()
 
-for migration in sorted(Path('migrations').glob('000[1-6]_*.sql')):
+for migration in sorted(Path('migrations').glob('000[1-7]_*.sql')):
     db.executescript(migration.read_text())
     assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
     assert not db.execute('PRAGMA foreign_key_check').fetchall()

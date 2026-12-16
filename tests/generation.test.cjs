@@ -64,12 +64,12 @@ async function provider(request) {
 
 function localWorker(settings = {}, resourcePersistencePath) {
   const options = {
-    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs', 'src/budget.mjs','src/limits.mjs','src/jobs.mjs','src/monitor.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
+    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs', 'src/budget.mjs','src/limits.mjs','src/jobs.mjs','src/monitor.mjs','src/support.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
     compatibilityDate: config.compatibility_date,
     compatibilityFlags: config.compatibility_flags,
     d1Databases: ['DB'], outboundService: provider,
     bindings: {
-      MM_QUEUE_KEY: 'ab'.repeat(32), MIXMEDIA_WEBHOOK_SECRET:'whsec_local', MIXMEDIA_API_KEY: 'local-key', RESEND_API_KEY: 'local-mail', ROBOKASSA_MERCHANT_LOGIN: 'local-shop',
+      MM_QUEUE_KEY: 'ab'.repeat(32), MIXMEDIA_WEBHOOK_SECRET:'whsec_local', MIXMEDIA_API_KEY: 'local-key', RESEND_API_KEY: 'local-mail', SUPPORT_RATE_KEY: 'cd'.repeat(32), ROBOKASSA_MERCHANT_LOGIN: 'local-shop',
       ROBOKASSA_TEST_PASSWORD_1: 'local-one', ROBOKASSA_TEST_PASSWORD_2: 'local-two',
       ROBOKASSA_PASSWORD_2: 'local-result', ...settings
     }
@@ -88,7 +88,7 @@ async function setupSchema(db, beforeMigration) {
 }
 
 async function setupBudget(database) {
-  for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql','0005_order_consents.sql','0006_operator_monitor.sql']) {
+  for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql','0005_order_consents.sql','0006_operator_monitor.sql','0007_support_limits.sql']) {
     const sql = readFileSync('migrations/'+name, 'utf8');
     for (const statement of sql.split('-- statement')) {
       await database.prepare(statement.replace(/^--.*$/gm, '').trim()).run();
@@ -115,7 +115,7 @@ beforeEach(async () => {
   polls = 0;
   messages = [];
   mock = { balance: () => balanceReply('99.0000'), notify: () => Response.json({ ok: true }), upload: uploaded, create: accepted, status: () => Response.json({ taskId:'local-task', state: 'running' }) };
-  await db.exec(['DELETE FROM monitor_events','DELETE FROM mm_slots','DELETE FROM mm_pause','DELETE FROM mixmedia_holds', 'DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
+  await db.exec(['DELETE FROM support_attempts','DELETE FROM monitor_events','DELETE FROM mm_slots','DELETE FROM mm_pause','DELETE FROM mixmedia_holds', 'DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
     'DELETE FROM payment_events', 'DROP TRIGGER IF EXISTS deny_update'].join(';\n'));
   await db.exec("INSERT INTO users(id) VALUES ('fixture')");
   await db.prepare(`INSERT INTO orders
@@ -1608,4 +1608,26 @@ test('monitor: expired send leases are quarantined and the daily report is not d
     assert.equal(messages.length, 7);
     assert.equal((await database.prepare("SELECT state FROM monitor_events WHERE event_key='ambiguous'").first()).state, 'uncertain');
   });
+});
+
+test('support: concurrent requests share IP limit; invalid body consumes no capacity', async () => {
+  const send = (i, body = {email:'local'+i+'@example.invalid',message:'Help'}) =>
+    mf.dispatchFetch(site+'/api/support',{method:'POST',headers:{Origin:site,'Content-Type':'application/json','CF-Connecting-IP':'192.0.2.10'},body:JSON.stringify(body)});
+  assert.equal((await send(0,null)).status,400);
+  const results = await Promise.all(Array.from({length:12},(_,i)=>send(i)));
+  assert.equal(results.filter(r=>r.status===200).length,3);
+  assert.equal(results.filter(r=>r.status===429).length,9);
+  assert.equal(calls.filter(c=>c.type==='support').length,3);
+  const rows = await db.prepare('SELECT ip_key,email_key FROM support_attempts').all();
+  assert.ok(rows.results.every(r=>/^[a-f0-9]{64}$/.test(r.ip_key)&&/^[a-f0-9]{64}$/.test(r.email_key)));
+});
+test('support: oversized and wrong content type rejected without email', async () => {
+  for (const [type,body,expected] of [
+    ['text/plain','hello',415],
+    ['application/json',JSON.stringify({email:'local@example.invalid',message:'x'.repeat(70000)}),413]
+  ]) {
+    const r=await mf.dispatchFetch(site+'/api/support',{method:'POST',headers:{Origin:site,'Content-Type':type},body});
+    assert.equal(r.status,expected);
+  }
+  assert.equal(calls.length,0);
 });

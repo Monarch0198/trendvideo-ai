@@ -58,3 +58,5 @@ python3 tests/browser_recovery.py
 ## Service Worker — isolated logic tests
 
 `node --test tests/sw.test.cjs` uses mocked cache and network, no external requests. Run Chromium tests again before release; the mocked tests do not verify real service-worker installation or offline UX.
+
+Support limiter: migration 0007 and SUPPORT_RATE_KEY (separate 64 hex secret). All outbound calls mocked. See tests/support_limits.py for standalone SQLite quota/expiry/concurrency checks. Existing 125 checks were run before this migration; rerun the complete suite.
