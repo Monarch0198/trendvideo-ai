@@ -27,7 +27,7 @@ for table in tables:
     query = f'SELECT {columns} FROM {table} ORDER BY rowid'
     original[query] = db.execute(query).fetchall()
 
-for migration in sorted(Path('migrations').glob('000[1-5]_*.sql')):
+for migration in sorted(Path('migrations').glob('000[1-6]_*.sql')):
     db.executescript(migration.read_text())
     assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
     assert not db.execute('PRAGMA foreign_key_check').fetchall()
@@ -39,3 +39,12 @@ assert db.execute('SELECT task,order_id FROM mm_tasks').fetchall() == [('old-job
 assert db.execute('SELECT observed_at FROM mixmedia_budget').fetchone() == (None,)
 assert db.execute('SELECT count(*) FROM order_consents').fetchone() == (0,)
 print('7 tables, legacy jobs, pending and repriced holds, no retroactive consents OK')
+
+assert db.execute('SELECT count(*) FROM monitor_events').fetchone()==(0,)
+db.execute("UPDATE orders SET status='paid' WHERE id='a'")
+db.execute("UPDATE orders SET status='paid' WHERE id='a'")
+db.execute("UPDATE orders SET status='created' WHERE id='c'")
+db.execute("UPDATE orders SET status='paid' WHERE id='c'")
+assert db.execute("SELECT kind,amount_k,cost_u FROM monitor_events").fetchall()==[('sale',2900,580)]
+db.execute("UPDATE orders SET status='failed' WHERE id='b'")
+assert db.execute("SELECT count(*) FROM monitor_events WHERE kind='failed'").fetchone()==(1,)

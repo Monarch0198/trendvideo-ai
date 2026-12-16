@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { configured, enqueue, loadPayload, callback, callbackPath } from './jobs.mjs';
 import { take, Busy, checkLimit } from './limits.mjs';
 import { canInvoice, pollBudget } from "./budget.mjs";
+import { pollMonitor } from "./monitor.mjs";
 import { epochSeconds } from "./sql-time.mjs";
 import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
@@ -1186,7 +1187,9 @@ export default {
     try {
       if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
     } finally {
-      await drain(env);
+      try { await drain(env); } finally {
+        try { await pollMonitor(env); } catch { console.warn("Operator monitor unavailable"); }
+      }
     }
   },
   async fetch(request, env, ctx) {
