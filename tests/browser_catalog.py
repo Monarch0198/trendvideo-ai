@@ -1,0 +1,150 @@
+"""Offline responsive checks for the approved catalog. Intercept checkout before saving."""
+import mimetypes
+import shutil
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright
+from browser_recovery import SITE, PUBLIC, PHOTO
+
+PRICES = {
+    'standard': [29, 49, 49, 69, 59, 79, 69, 89],
+    'animate': [19, 29, 29, 39, 39, 49, 49, 59],
+    'custom': [49, 89, 79, 139, 99, 169, 119, 199],
+}
+
+
+def check(browser, width, height):
+    mobile = width < 600
+    ctx = browser.new_context(viewport=dict(width=width, height=height),
+                              is_mobile=mobile, has_touch=mobile, service_workers='block',
+                              reduced_motion='reduce')
+    orders, errors = [], []
+
+    def intercept(route):
+        url = urlsplit(route.request.url)
+        if url.netloc != 'trendvideo.test':
+            return route.abort()
+        if url.path == '/api/checkout-config':
+            return route.fulfill(json={'test': True, 'available': True})
+        if url.path == '/api/create-order':
+            orders.append(route.request.post_data_json)
+            return route.fulfill(status=409, json={'error': 'Local checkout intercepted'})
+        if url.path.startswith('/api/'):
+            errors.append(url.path)
+            return route.abort()
+        path = (PUBLIC / (url.path.lstrip('/') or 'index.html')).resolve()
+        if not path.is_relative_to(PUBLIC) or not path.is_file():
+            return route.fulfill(status=404, body='')
+        return route.fulfill(path=path, content_type=mimetypes.guess_type(path)[0])
+
+    ctx.route('**/*', intercept)
+    page = ctx.new_page()
+    page.set_default_timeout(6500)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('dialog', lambda d: (errors.append(d.message), d.dismiss()))
+    page.goto(SITE)
+    loc = page.locator
+    loc('body.tv-design').wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    assert loc('.tv-nav').evaluate("n=>getComputedStyle(n).position==='fixed'") == mobile
+    for anchor in ['tv-catalog', 'tv-orders', 'support', 'tv-home']:
+        loc(f'.tv-nav a[href="#{anchor}"]').click()
+        assert page.url.endswith('#' + anchor) and loc('#'+anchor).is_visible()
+    cards = loc('#trends .trend')
+    assert cards.count() == 8
+    for card in cards.all():
+        img = card.locator('img')
+        img.scroll_into_view_if_needed()
+        img.evaluate('e=>e.decode()')
+        size = img.bounding_box()
+        assert abs(size['width'] - size['height']) < 1 and size['width'] > 80, size
+        assert img.evaluate("e=>e.naturalWidth===e.naturalHeight && e.naturalWidth>0 && getComputedStyle(e).objectFit==='contain'")
+    assert len(set(cards.locator('img').evaluate_all('imgs=>imgs.map(e=>e.src)'))) == 8
+    assert len(set(round(c.bounding_box()['x']) for c in cards.all())) == (2 if mobile else 4)
+    for i, count in enumerate([8, 2, 2, 1, 1, 2, 1]):
+        loc('.tv-filter button').nth(i).click()
+        assert loc('#trends .trend:visible').count() == count
+    loc('.tv-filter button').first.click()
+
+    for doc in ['oferta', 'privacy']:
+        link = loc(f'label a[href="/{doc}.html"]')
+        assert link.is_visible() and loc(f'footer a[href="/{doc}.html"]').is_visible()
+        with page.expect_popup() as popup:
+            link.click()
+        child = popup.value
+        content = child.locator('body').inner_text()
+        assert 'trendvideo.support@gmail.com' in content
+        if doc == 'oferta':
+            assert 'Поликарпова Надежда Николаевна' in content and '612602062829' in content
+        child.close()
+    assert 'Поликарпова Надежда Николаевна' in loc('footer').inner_text()
+    assert not loc('#consent').is_checked()
+    loc('#customerEmail').fill('client@example.invalid')
+
+    def upload(field):
+        loc('#'+field).set_input_files({'name': 'mock.png', 'mimeType': 'image/png', 'buffer': PHOTO})
+
+    def submit(mode, count, seconds=5, resolution='480p'):
+        index = [5, 8, 10, 12].index(seconds)*2 + int(resolution == '720p')
+        price = PRICES[mode][index]
+        loc('#duration').select_option(str(seconds))
+        loc('#quality').select_option(resolution)
+        assert f'— {price} ₽' in loc('#priceEstimate').inner_text()
+        before = len(orders)
+        loc('#generate').click()
+        page.get_by_text('Local checkout intercepted', exact=True).wait_for()
+        page.wait_for_function('!document.querySelector("#generate").disabled')
+        assert len(orders) == before + 1, (len(orders), before)
+        body = orders[-1]
+        assert [body[k] for k in ('mode', 'duration', 'resolution', 'imageCount', 'expectedPriceRubles')] == [
+            mode, seconds, resolution, count, price]
+        assert body['expectedTest'] and not body['confirmLive'] and 'images' not in body
+        return body['prompt']
+
+    for i, card in enumerate(cards.all()):
+        card.click()
+        if i == 0:
+            assert loc('#generate').is_disabled() and not orders
+            loc('#consent').check()
+        else:
+            upload('photo')
+        if i in (5, 6):
+            upload('royalPhoto' if i == 5 else 'romancePhoto')
+        premium = i in (0, 5, 6)
+        mode = 'custom' if premium else 'standard'
+        assert card.locator('.tv-price').inner_text() == f'от {PRICES[mode][0]} ₽'
+        assert card.get_attribute('data-prompt') in submit(mode, 2 if premium else 1)
+    for mode in PRICES:
+        if mode == 'standard':
+            cards.nth(1).click()
+        elif mode == 'animate':
+            loc('.tv-quick button').nth(1).click()
+            upload('animatePhoto')
+            options = loc('#animationType option').all()
+            assert len(options) == 17
+            prompts = set()
+            for option in options:
+                loc('#animationType').select_option(option.get_attribute('value'))
+                prompts.add(submit(mode, 1))
+            assert len(prompts) == 17
+        else:
+            loc('.tv-quick button').first.click()
+            upload('customPhoto1')
+            loc('#customDescription').fill('my synthetic scene')
+            assert 'my synthetic scene' in submit(mode, 1)
+            upload('customPhoto2')
+        for seconds in (5, 8, 10, 12):
+            for resolution in ('480p', '720p'):
+                submit(mode, 2 if mode == 'custom' else 1, seconds, resolution)
+    loc('#consent').uncheck()
+    assert loc('#generate').is_disabled()
+    assert not errors, errors
+    ctx.close()
+    print(f'PASS {width}x{height}: 8 square effects, 7 filters, 17 animations, custom, 24 prices, legal links, consent')
+
+
+if __name__ == '__main__':
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=shutil.which('chromium'), headless=True)
+        for size in [(390, 844), (1440, 1000)]:
+            check(browser, *size)
+        browser.close()

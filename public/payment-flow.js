@@ -29,7 +29,11 @@
     box.style.overflowWrap = 'anywhere';
     box.textContent = (number ? '' : 'Заказ № ' + orderId + '. ') + text;
     if (firstMessage) {
-      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      // Wait until the actions below the message exist. On phones the fixed
+      // navigation would cover an action aligned with the viewport bottom.
+      requestAnimationFrame(() => box.scrollIntoView({
+        behavior: 'smooth', block: matchMedia('(max-width: 600px)').matches ? 'center' : 'nearest'
+      }));
       firstMessage = false;
     }
     for (const other of recent) {

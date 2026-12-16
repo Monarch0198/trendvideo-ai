@@ -16,7 +16,7 @@ PHOTO = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQV
 PUBLIC = Path('public').resolve()
 
 
-def main():
+def main(mobile=False):
     key = base64.b64encode(os.urandom(32)).decode()
     expiry = int(time.time() + 86400) * 1000
     state = {'status': 'created', 'orderId': 'example-order', 'photoCount': 2, 'test': False}
@@ -76,7 +76,8 @@ def main():
         def launch():
             ctx = pw.chromium.launch_persistent_context(
                 profile, executable_path=shutil.which('chromium'), headless=True,
-                service_workers='block')
+                viewport={'width': 390, 'height': 844} if mobile else {'width': 1440, 'height': 1000},
+                has_touch=mobile, is_mobile=mobile, service_workers='block')
             ctx.route('**/*', intercept)
             page = ctx.pages[0]
             page.set_default_timeout(6000)
@@ -225,3 +226,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+    main(mobile=True)

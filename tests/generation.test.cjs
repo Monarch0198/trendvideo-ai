@@ -817,3 +817,39 @@ test('D1: migrations preserve 15 existing text expiries and foreign keys', async
     assert.deepEqual(calls, []);
   } finally { await worker.dispose(); }
 });
+test('all seven tables: both migrations preserve values, references, indexes and constraints', async () => {
+  const worker = localWorker();
+  try {
+    const local = (await worker.getBindings()).DB;
+    const tables = ['users','orders','order_access_tokens','payment_events','balances','balance_transactions','order_recovery_codes'];
+    const all = async sql => (await local.prepare(sql).all()).results;
+    const original = {};
+    let indexes;
+    await setupSchema(local, async old => {
+      await old.exec([
+        "INSERT INTO orders(id,user_id,amount_kopecks,status,provider_payment_id) VALUES ('a','fixture',2900,'paid','1001'),('b','fixture',4900,'generating','1002')",
+        "INSERT INTO payment_events(id,provider,provider_event_id,status) VALUES ('e','mock','evt','paid')",
+        "INSERT INTO order_access_tokens(id,order_id,token_hash,expires_at) VALUES ('key','a','fake-token',datetime('now','+1 day'))",
+        "INSERT INTO balances(user_id,amount_kopecks) VALUES ('fixture',10000)",
+        "INSERT INTO balance_transactions(id,user_id,order_id,type,amount_kopecks,idempotency_key) VALUES ('t1','fixture',null,'topup',10000,'k1'),('t2','fixture','a','purchase',2900,'k2'),('t3','fixture','a','refund',2900,'k3')",
+        "INSERT INTO order_recovery_codes(id,order_id,code_hash,expires_at,attempts,used_at) VALUES ('c1','a','mock1',unixepoch()+600,0,null),('c2','b','mock2',unixepoch()-120,2,unixepoch()-300)"
+      ].join(';\n'));
+      for (const t of tables) original[t]=await all('SELECT * FROM '+t+' ORDER BY rowid');
+      indexes=await all("SELECT name,sql FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL ORDER BY name");
+    });
+    for (const t of tables) {
+      const projection=Object.keys(original[t][0]).join(',');
+      assert.deepEqual(await all('SELECT '+projection+' FROM '+t+' ORDER BY rowid'),original[t]);
+    }
+    const after=await all("SELECT name,sql FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL ORDER BY name");
+    assert.deepEqual(after.filter(i=>indexes.some(b=>b.name===i.name)),indexes);
+    assert.equal(after.length-indexes.length,4);
+    assert.equal((await all('PRAGMA table_info(orders)')).length,24);
+    assert.deepEqual(await all("PRAGMA foreign_key_check"),[]);
+    // PRAGMA integrity_check runs separately on local SQLite. D1 does not support it.
+    await assert.rejects(local.prepare("UPDATE balances SET amount_kopecks=-1").run(),/CHECK/);
+    await assert.rejects(local.prepare("UPDATE balance_transactions SET idempotency_key='k1' WHERE id='t2'").run(),/UNIQUE/);
+    await assert.rejects(local.prepare("UPDATE order_recovery_codes SET order_id='unknown'").run(),/FOREIGN KEY/);
+    assert.deepEqual(calls,[]);
+  } finally {await worker.dispose()}
+});
