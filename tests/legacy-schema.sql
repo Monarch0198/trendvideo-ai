@@ -5,3 +5,8 @@ CREATE INDEX idx_orders_user ON orders(user_id);
 CREATE TABLE order_access_tokens ( id TEXT PRIMARY KEY, order_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()), used_at INTEGER, FOREIGN KEY (order_id) REFERENCES orders(id) );
 CREATE INDEX idx_access_tokens_order ON order_access_tokens(order_id);
 CREATE TABLE payment_events ( id TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_event_id TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()), UNIQUE(provider, provider_event_id) );
+CREATE TABLE balance_transactions ( id TEXT PRIMARY KEY, user_id TEXT NOT NULL, order_id TEXT, type TEXT NOT NULL CHECK ( type IN ('topup', 'purchase', 'refund') ), amount_kopecks INTEGER NOT NULL CHECK (amount_kopecks > 0), idempotency_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL DEFAULT (unixepoch()), FOREIGN KEY (user_id) REFERENCES users(id), FOREIGN KEY (order_id) REFERENCES orders(id) );
+CREATE INDEX idx_transactions_user ON balance_transactions(user_id);
+CREATE TABLE balances ( user_id TEXT PRIMARY KEY, amount_kopecks INTEGER NOT NULL DEFAULT 0 CHECK (amount_kopecks >= 0), updated_at INTEGER NOT NULL DEFAULT (unixepoch()), FOREIGN KEY (user_id) REFERENCES users(id) );
+CREATE TABLE order_recovery_codes ( id TEXT PRIMARY KEY, order_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, used_at INTEGER, created_at INTEGER NOT NULL DEFAULT (unixepoch()), FOREIGN KEY (order_id) REFERENCES orders(id) );
+CREATE INDEX idx_recovery_codes_order ON order_recovery_codes(order_id);

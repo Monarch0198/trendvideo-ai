@@ -1,3 +1,4 @@
+import { canInvoice, confirmedDuration, pollBudget } from "./budget.mjs";
 import { epochSeconds } from "./sql-time.mjs";
 import { credential, rememberOrder, photoKey, httpsUrl } from "./recovery.js";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
@@ -106,13 +107,13 @@ function checkoutSettings(env) {
   return { login, password1, test, available };
 }
 
-function checkoutConfig(request, env) {
+async function checkoutConfig(request, env) {
   const origin = getOrigin(request);
   if (request.method !== "GET" || !validOrigin(request)) {
     return json({ error: "Недопустимый запрос" }, 403, origin);
   }
   const { test, available } = checkoutSettings(env);
-  return json({ test, available }, 200, origin);
+  return json({ test, available: available && (test || await canInvoice(env)) }, 200, origin);
 }
 
 async function createOrder(request, env) {
@@ -199,6 +200,18 @@ async function createOrder(request, env) {
     return json({ error: "Цена изменилась. Обновите страницу и проверьте новую стоимость.", amountRubles: price }, 409, origin);
   }
 
+  if (!test) {
+    if (body.consentAccepted !== true) {
+      return json({ error: "Подтвердите согласие с офертой и ознакомление с политикой конфиденциальности." }, 400, origin);
+    }
+    if (!confirmedDuration(env, mode, duration)) {
+      return json({ error: "Поддержка этой длительности уточняется. Выберите 5 или 10 секунд. Оплата не запускалась." }, 409, origin);
+    }
+    if (!await canInvoice(env)) {
+      return json({ error: "Оплата временно недоступна. Попробуйте позже." }, 503, origin);
+    }
+  }
+
   const orderId = body.checkoutId ?? crypto.randomUUID();
   const accessToken = makeToken();
   const tokenHash = hash(accessToken);
@@ -242,6 +255,9 @@ async function createOrder(request, env) {
         const existing = await env.DB.prepare("SELECT 1 FROM orders WHERE id = ?").bind(orderId).first();
         if (existing) {
           return json({ error: "Заказ уже создан. Проверьте его статус перед оплатой." }, 409, origin);
+        }
+        if (error.message.includes("MIXMEDIA_UNAVAILABLE")) {
+          return json({ error: "Оплата выбранного видео временно недоступна. Попробуйте позже." }, 503, origin);
         }
         if (attempt === 4 || !/UNIQUE constraint failed: orders[.]provider_payment_id\b/.test(error.message)) {
           throw error;
@@ -1056,6 +1072,9 @@ async function sendSupportMessage(request, env) {
 }
 
 export default {
+  async scheduled(_event, env) {
+    if (env.MIXMEDIA_MONITOR_ENABLED === "true") await pollBudget(env);
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -1073,7 +1092,7 @@ export default {
 
     try {
       if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
-      if (path === "/api/checkout-config") return checkoutConfig(request, env);
+      if (path === "/api/checkout-config") return await checkoutConfig(request, env);
       if (path === "/api/create-order") return await createOrder(request, env);
       if (path === "/api/order-photo-key") return await orderPhotoKey(request, env);
       if (path === "/api/order") return await getOrder(request, env);

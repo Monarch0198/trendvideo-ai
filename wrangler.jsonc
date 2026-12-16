@@ -14,6 +14,7 @@
       "database_id": "06b06d77-ad27-4b8b-8e55-9ab9d3bbe27d"
     }
   ],
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
     "ROBOKASSA_MERCHANT_LOGIN": "trendvideoai"
   }
