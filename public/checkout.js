@@ -13,6 +13,7 @@
   let note = 'Проверяем режим оплаты…';
 
   async function configure() {
+    available = false;
     let badge = 'ОПЛАТА НЕДОСТУПНА';
     note = 'Оплата временно недоступна. Обнови страницу позже.';
     try {
@@ -31,6 +32,7 @@
     document.getElementById('paymentFaq').textContent = note;
     estimatePrice();
     updateGenerateButton();
+    if (!available) setTimeout(configure, 60000);
   }
 
   function ready() {
@@ -73,10 +75,12 @@
       if (!lock || initial !== latest() || !ready()) {
         throw new Error('Проверь заказ в другой вкладке. Обнови страницу перед оплатой.');
       }
+      const consentAccepted = document.getElementById('consent')?.checked === true;
+      if (!consentAccepted) throw new Error('Подтверди согласие с офертой и политикой конфиденциальности.');
       const checkoutId = crypto.randomUUID();
       const response = await fetch('/api/create-order', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ ...order, recovery: true, checkoutId, expectedTest: test, confirmLive: !test })
+        body: JSON.stringify({ ...order, recovery: true, checkoutId, consentAccepted, expectedTest: test, confirmLive: !test })
       });
       const submitted = await response.json();
       if (!response.ok) throw new Error(submitted.error || 'Не удалось создать заказ.');

@@ -15,10 +15,24 @@ const tokenHash = createHash('sha256').update(access.accessToken).digest('hex');
 const uploaded = () => Response.json({ data: { url: 'https://example.invalid/photo' } });
 const accepted = () => Response.json({ code: 200, data: { taskId: 'local-task' } });
 
-let mf, db, calls, mock;
+let mf, db, calls, mock, polls, messages;
+const budgetFixture = {
+  MIXMEDIA_MONITOR_ENABLED: 'true', MIXMEDIA_USD_RUB: '100', MIXMEDIA_BUFFER_RUB: '100',
+  TELEGRAM_BOT_TOKEN: 'fake-token', TELEGRAM_CHAT_ID: 'mock-channel'
+};
+const balanceReply = balance => Response.json({ code: 200, msg: 'success', data: { balance, currency: 'USD' } });
 async function provider(request) {
   // All Worker subrequests terminate here. No network fallback, including payments.
   const url = new URL(request.url);
+  if (url.href === 'https://mixmedia.tech/api/v1/user/balance' && request.method === 'GET' &&
+      request.headers.get('authorization') === 'Bearer local-key') {
+    polls++;
+    return mock.balance();
+  }
+  if (url.href === 'https://api.telegram.org/botfake-token/sendMessage' && request.method === 'POST') {
+    messages.push(await request.json());
+    return mock.notify();
+  }
   const event = { url: url.origin + url.pathname, method: request.method };
   calls.push(event);
   if (url.href === 'https://api.resend.com/emails' && request.method === 'POST') {
@@ -48,7 +62,7 @@ async function provider(request) {
 
 function localWorker(settings = {}) {
   const options = {
-    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
+    modules: [config.main, 'src/recovery.js', 'src/sql-time.mjs', 'src/budget.mjs'].map(path => ({ type: 'ESModule', path })), cf: false,
     compatibilityDate: config.compatibility_date,
     compatibilityFlags: config.compatibility_flags,
     d1Databases: ['DB'], outboundService: provider,
@@ -71,17 +85,33 @@ async function setupSchema(db, beforeMigration) {
   }
 }
 
+async function setupBudget(database) {
+  const sql = readFileSync('migrations/0003_mixmedia_budget.sql', 'utf8');
+  for (const statement of sql.split('-- statement')) {
+    await database.prepare(statement.replace(/^--.*$/gm, '').trim()).run();
+  }
+}
+
+async function tick(worker) {
+  const service = await worker.getWorker();
+  const result = await service.scheduled({ cron: '* * * * *' });
+  assert.equal(result.outcome, 'ok');
+}
+
 before(async () => {
   mf = localWorker({ PAID_GENERATION_ENABLED: 'true' });
   db = (await mf.getBindings()).DB;
   await setupSchema(db);
+  await setupBudget(db);
 });
 after(async () => { await mf?.dispose(); });
 
 beforeEach(async () => {
   calls = [];
-  mock = { upload: uploaded, create: accepted, status: () => Response.json({ state: 'running' }) };
-  await db.exec(['DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
+  polls = 0;
+  messages = [];
+  mock = { balance: () => balanceReply('99.0000'), notify: () => Response.json({ ok: true }), upload: uploaded, create: accepted, status: () => Response.json({ state: 'running' }) };
+  await db.exec(['DELETE FROM mixmedia_holds', 'DELETE FROM order_access_tokens', 'DELETE FROM orders', 'DELETE FROM users',
     'DELETE FROM payment_events', 'DROP TRIGGER IF EXISTS deny_update'].join(';\n'));
   await db.exec("INSERT INTO users(id) VALUES ('fixture')");
   await db.prepare(`INSERT INTO orders
@@ -549,13 +579,15 @@ test('recovery: support receives the order number and no access token', async ()
 });
 
 test('recovery: simulated live checkout is server-only and uses separate signature material', async () => {
-  const local = localWorker({ ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign', PAID_GENERATION_ENABLED: 'true' });
+  const local = localWorker({ ...budgetFixture, ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign', PAID_GENERATION_ENABLED: 'true' });
   try {
     const database = (await local.getBindings()).DB;
     await setupSchema(database);
+    await setupBudget(database);
+    await tick(local);
     const order = { mode: 'standard', duration: 5, resolution: '480p', email: 'local@example.invalid',
       expectedPriceRubles: 29, prompt: 'example', imageCount: 1, test: true,
-      expectedTest: false, confirmLive: true, checkoutId: crypto.randomUUID() };
+      expectedTest: false, confirmLive: true, consentAccepted: true, checkoutId: crypto.randomUUID() };
     const create = recovery => local.dispatchFetch(site + '/api/create-order', {
       method: 'POST', headers: { Origin: site, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...order, recovery })
@@ -602,7 +634,7 @@ const liveFixture = { ROBOKASSA_MODE: 'live', ROBOKASSA_PASSWORD_1: 'local-sign'
 function liveInvoice() {
   return { recovery: true, mode: 'standard', duration: 5, resolution: '480p', prompt: 'local',
     expectedPriceRubles: 29, imageCount: 1, email: 'buyer@example.invalid',
-    expectedTest: false, confirmLive: true, checkoutId: crypto.randomUUID() };
+    expectedTest: false, confirmLive: true, consentAccepted: true, checkoutId: crypto.randomUUID() };
 }
 function api(worker, path, data) {
   return worker.dispatchFetch(site + '/api/' + path, {
@@ -620,10 +652,12 @@ test('checkout: config returns only the server mode and availability, a stale li
 });
 
 test('checkout: simulated live requires explicit confirmation and consistent mode, concurrent copies create one invoice', async () => {
-  const worker = localWorker({ ...liveFixture, PAID_GENERATION_ENABLED: 'true' });
+  const worker = localWorker({ ...budgetFixture, ...liveFixture, PAID_GENERATION_ENABLED: 'true' });
   try {
     const database = (await worker.getBindings()).DB;
     await setupSchema(database);
+    await setupBudget(database);
+    await tick(worker);
     assert.deepEqual(await (await api(worker, 'checkout-config')).json(), { test: false, available: true });
     const invoice = liveInvoice();
     const create = body => api(worker, 'create-order', { ...invoice, ...body });
@@ -852,4 +886,226 @@ test('all seven tables: both migrations preserve values, references, indexes and
     await assert.rejects(local.prepare("UPDATE order_recovery_codes SET order_id='unknown'").run(),/FOREIGN KEY/);
     assert.deepEqual(calls,[]);
   } finally {await worker.dispose()}
+});
+
+async function withBudget(run, overrides = {}, seed) {
+  const worker = localWorker({ ...liveFixture, ...budgetFixture, PAID_GENERATION_ENABLED: 'true', ...overrides });
+  try {
+    const database = (await worker.getBindings()).DB;
+    await setupSchema(database, seed);
+    await setupBudget(database);
+    const check = async () => (await (await api(worker, 'checkout-config')).json()).available;
+    const invoice = (changes = {}) => api(worker, 'create-order', { ...liveInvoice(), ...changes });
+    const read = () => database.prepare('SELECT * FROM mixmedia_budget').first();
+    const poll = async amount => {
+      if (amount !== undefined) mock.balance = () => balanceReply(amount);
+      await tick(worker);
+    };
+    await run({ worker, database, check, invoice, poll, read });
+  } finally { await worker.dispose(); }
+}
+
+test('budget: fresh snapshots only, top-up resumes, missing consent and unsupported durations stop before billing', async () => {
+  await withBudget(async ({ database, check, invoice, poll }) => {
+    assert.equal(await check(), false);
+    assert.equal((await invoice()).status, 503);
+    await poll('1.0599');
+    assert.equal(await check(), false);
+    await poll('1.0600');
+    assert.equal(await check(), true);
+    assert.equal((await invoice({ consentAccepted: false })).status, 400);
+    for (const [duration, expectedPriceRubles] of [[8,79], [12,119]]) {
+      assert.equal((await invoice({ mode: 'custom', duration, expectedPriceRubles })).status, 409);
+    }
+    await database.exec('UPDATE mixmedia_state SET observed_at=unixepoch()-121');
+    assert.equal((await invoice()).status, 503);
+    assert.equal(await check(), false);
+    assert.equal((await database.prepare('SELECT count(*) AS n FROM orders').first()).n, 0);
+    await poll('3.0000');
+    assert.equal((await invoice()).status, 200);
+    assert.equal(polls, 3);
+    assert.deepEqual(calls, []);
+  });
+});
+
+test('budget: price all 24 combinations at provider cost and keep customer prices unchanged', async () => {
+  await withBudget(async ({ invoice, poll, read }) => {
+    await poll('100.0000');
+    let held = 0;
+    for (const [mode, amounts] of Object.entries(prices)) {
+      for (const [i, expectedPriceRubles] of amounts.entries()) {
+        const duration = [5,8,10,12][Math.floor(i / 2)];
+        const resolution = i % 2 ? '720p' : '480p';
+        const response = await invoice({ mode, duration, resolution, expectedPriceRubles, imageCount: mode === 'custom' ? 2 : 1 });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).amountRubles, expectedPriceRubles);
+        held += duration * (mode === 'custom' ? [620,1310] : [120,260])[i%2];
+        assert.equal((await read()).held_u, held);
+      }
+    }
+    assert.deepEqual(calls, []);
+  }, { MIXMEDIA_SEEDANCE2_CONFIRMED_SECONDS: '8,12' });
+});
+
+test('budget: one of 12 distinct competing invoices fits, no orphan access or payment URL', async () => {
+  await withBudget(async ({ database, invoice, poll, read }) => {
+    await poll('1.0600');
+    const attempts = await Promise.all(Array.from({ length: 12 }, () => invoice()));
+    assert.equal(attempts.filter(r => r.status === 200).length, 1);
+    for (const response of attempts.filter(r => r.status !== 200)) {
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('set-cookie'), null);
+      assert.equal((await response.json()).paymentUrl, undefined);
+    }
+    for (const name of ['orders', 'order_access_tokens', 'mixmedia_holds']) {
+      assert.equal((await database.prepare('SELECT count(*) AS n FROM ' + name).first()).n, 1);
+    }
+    assert.equal((await read()).held_u, 600);
+    await poll('1.1200');
+    assert.equal((await invoice()).status, 200);
+    assert.equal((await read()).held_u, 1200);
+  });
+});
+
+test('budget: repeated callbacks, START_PENDING and uploads retain a single hold; release needs later reading', async () => {
+  await withBudget(async ({ worker, database, invoice, poll, read, check }) => {
+    await poll('1.0600');
+    const res = await invoice();
+    const cookie = res.headers.get('set-cookie').split(';')[0];
+    const { orderId, paymentUrl } = await res.json();
+    const InvId = new URL(paymentUrl).searchParams.get('InvId');
+    const SignatureValue = createHash('md5').update('29.00:' + InvId + ':local-result').digest('hex');
+    const notify = () => worker.dispatchFetch(site + '/api/robokassa-result', {
+      method: 'POST', body: new URLSearchParams({ InvId, OutSum: '29.00', SignatureValue })
+    });
+    await database.exec("UPDATE orders SET created_at=datetime('now','-90 days')");
+    assert.equal(await check(), false);
+    mock.balance = () => Response.error();
+    await poll();
+    assert.equal((await notify()).status, 200);
+    assert.equal((await notify()).status, 200);
+    const request = async path => (await worker.dispatchFetch(site + '/api/' + path, {
+      method: 'POST', headers: { Cookie: cookie, Origin: site, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId, images: [photo] })
+    })).json();
+    mock.upload = () => Response.error();
+    assert.equal((await request('start-generation')).status, 'UPLOAD_FAILED');
+    assert.equal((await read()).held_u, 600);
+    mock.upload = uploaded;
+    mock.create = () => Response.error();
+    assert.equal((await request('start-generation')).status, 'START_PENDING');
+    await poll('1.0600');
+    assert.equal((await notify()).status, 200);
+    assert.equal((await read()).held_u, 600);
+    assert.equal(await check(), false);
+    assert.equal((await request('start-generation')).status, 'START_PENDING');
+    await database.exec("UPDATE orders SET generation_task_id='local-task',generation_phase='reconciled'");
+    mock.status = () => Response.json({ state: 'success', videoUrl: 'https://example.invalid/video.mp4' });
+    assert.equal((await request('generation-status')).status, 'COMPLETED');
+    assert.equal(await check(), false);
+    await database.exec('UPDATE mixmedia_holds SET settled_at=unixepoch()-61');
+    await poll('1.0600');
+    assert.equal((await read()).held_u, 0);
+    assert.equal(await check(), true);
+    assert.deepEqual(types(), ['upload', 'upload', 'create', 'status']);
+  });
+});
+
+test('budget: existing orders backfilled once, test orders and user wallets excluded, unknown cost closes', async () => {
+  await withBudget(async ({ database, read, check, poll }) => {
+    await poll('100');
+    assert.equal((await read()).held_u, 1800);
+    await database.exec("INSERT INTO orders(id,user_id,amount_kopecks,status,payment_provider) VALUES ('unknown','fixture',2900,'paid','robokassa')");
+    assert.equal((await read()).held_u, null);
+    assert.equal(await check(), false);
+    assert.equal((await database.prepare("SELECT amount_kopecks FROM balances").first()).amount_kopecks, 120);
+    assert.equal((await database.prepare('SELECT count(*) AS n FROM balance_transactions').first()).n, 0);
+  }, {}, async old => {
+    await old.exec("INSERT INTO balances(user_id,amount_kopecks) VALUES('fixture',120)");
+    for (const [i, state] of ['created','paid','generating','completed','failed','paid'].entries()) {
+      await old.prepare("INSERT INTO orders(id,user_id,amount_kopecks,status,payment_provider,duration,resolution) VALUES (?,'fixture',2900,?,?,5,'480p')")
+        .bind(String(i),state,i===5 ? 'robokassa_test' : 'robokassa').run();
+    }
+  });
+});
+
+test('budget: exact FX thresholds, level changes, duplicate suppression and Telegram backoff', async () => {
+  await withBudget(async ({ database, poll, read }) => {
+    await poll('12.5000'); // 1000 RUB at 80 RUB per USD
+    assert.equal(messages.length, 0);
+    await poll('12.4999');
+    await poll('4.9600');
+    await poll('3.7500');
+    assert.equal(messages.length, 1);
+    assert.match(messages[0].text, /1000 ₽/);
+    assert.equal(messages[0].chat_id, 'mock-channel');
+    mock.notify = () => Response.json({ ok: false });
+    await poll('3.7499');
+    await poll('3.7499');
+    assert.equal(messages.length, 2);
+    assert.match(messages[1].text, /СРОЧНО/);
+    assert.equal((await read()).alert_band, 'low');
+    await database.exec('UPDATE mixmedia_state SET alert_retry_at=0');
+    mock.notify = () => Response.json({ ok: true });
+    await poll('2.00');
+    await poll('2.00');
+    assert.equal(messages.length, 3);
+    await poll('14');
+    await poll('4.9600');
+    assert.equal(messages.length, 4);
+    assert.match(messages[3].text, /396,80 ₽/);
+    assert.equal((await read()).buffer_u, 12502);
+  }, { MIXMEDIA_USD_RUB: '80', MIXMEDIA_BUFFER_RUB: '100.01' });
+});
+
+test('budget: network, redirects, provider errors, invalid currency and malformed amounts invalidate cached funds', async () => {
+  await withBudget(async ({ poll, read, invoice, check }) => {
+    await poll('50.00');
+    assert.equal(await check(), true);
+    for (const invalid of [
+      () => Response.error(), () => new Response(null, {status:503}),
+      () => Response.redirect('https://example.invalid'), () => new Response('bad json'),
+      () => Response.json({code:500,data:{balance:'80',currency:'USD'}}),
+      () => Response.json({code:200,data:{balance:'80',currency:'RUB'}}),
+      ...[null, -1, 123, '-1', '', '1e8', '4.00001', 'NaN', ' 5.00'].map(b => () => balanceReply(b))
+    ]) {
+      mock.balance = invalid;
+      await poll();
+      assert.equal(await check(), false);
+      assert.equal((await read()).balance_u, null);
+      assert.equal((await invoice()).status, 503);
+    }
+    assert.equal(messages.length, 1);
+    assert.match(messages[0].text, /недоступен/);
+    await poll('5.0000');
+    assert.equal(await check(), true);
+    assert.deepEqual(calls, []);
+  });
+});
+
+test('budget: overlapping scheduled events share one poll and alert, no public endpoint can trigger them', async () => {
+  await withBudget(async ({ worker, read, check }) => {
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    mock.balance = async () => { entered.resolve(); await resume.promise; return balanceReply('2.0000'); };
+    const first = tick(worker);
+    try {
+      await entered.promise;
+      await Promise.all([tick(worker), tick(worker), check(), check()]);
+    } finally { resume.resolve(); }
+    await first;
+    assert.equal(polls, 1);
+    assert.equal(messages.length, 1);
+    assert.equal((await read()).alert_band, 'urgent');
+  });
+});
+
+test('budget: absent exchange rate or reserve and disabled monitor fail closed', async () => {
+  for (const config of [{ MIXMEDIA_USD_RUB: '0' }, { MIXMEDIA_BUFFER_RUB: '' }, { MIXMEDIA_MONITOR_ENABLED: 'false' }]) {
+    await withBudget(async ({ check, invoice, poll }) => {
+      await poll('50');
+      assert.equal(await check(), false);
+      assert.equal((await invoice()).status, 503);
+    }, config);
+  }
+  assert.equal(polls, 0);
 });
