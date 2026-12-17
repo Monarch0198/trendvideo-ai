@@ -476,6 +476,31 @@ async function validateGeneration(request, env) {
 // same condition when showing the retry and when claiming it atomically.
 const verifiedTicket = "length(trim(technical_ticket, char(9,10,11,12,13,32,160))) > 0";
 
+// Read-only editor authorization. No job polling, provider calls or arbitrary media URLs.
+async function soundSource(request,env) {
+  const origin=getOrigin(request,env);
+  const deny=()=>json({error:'Нет доступа к готовому видео.'},403,origin);
+  if (request.method!=='POST' || !validOrigin(request,env) ||
+      request.headers.get('Origin')!==new URL(request.url).origin ||
+      request.headers.get('Content-Type')?.split(';')[0]!=='application/json') return deny();
+  const body=await request.json().catch(()=>null);
+  const id=body?.orderId;
+  if (typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return deny();
+  const token=credential(request,id,body.accessToken);
+  if (typeof token!=='string' || !token) return deny();
+  const row=await env.DB.prepare(`
+    SELECT o.video_url,o.duration FROM orders o
+    JOIN order_access_tokens a ON a.order_id=o.id
+    WHERE o.id=? AND a.token_hash=? AND ${epochSeconds('a.expires_at')}>unixepoch()
+      AND o.payment_provider='robokassa' AND o.status='completed'
+      AND o.generation_task_id IS NOT NULL AND o.video_url_until>unixepoch()
+      AND EXISTS(SELECT 1 FROM payment_events e WHERE e.provider='robokassa'
+        AND e.status='paid' AND e.provider_event_id='robokassa-'||o.provider_payment_id)
+  `).bind(id,hash(token)).first();
+  if (!row || !httpsUrl(row.video_url)) return deny();
+  return json({videoUrl:row.video_url,duration:row.duration},200,origin);
+}
+
 async function getOrder(request, env) {
   const origin = getOrigin(request, env);
   const url = new URL(request.url);
@@ -1224,6 +1249,7 @@ export default {
       if (path === "/api/checkout-config") return await checkoutConfig(request, env);
       if (path === "/api/create-order") return await createOrder(request, env);
       if (path === "/api/order-photo-key") return await orderPhotoKey(request, env);
+      if (path === "/api/sound-source") return await soundSource(request,env);
       if (path === "/api/order") return await getOrder(request, env);
       if (path === "/api/test-order") return await createTestOrder(request, env);
       if (path === "/api/validate-generation") return await validateGeneration(request, env);

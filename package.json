@@ -6,6 +6,7 @@
     "node": "24.x"
   },
   "dependencies": {
+    "@ffmpeg/core": "0.12.10",
     "pg": "8.23.1"
   }
 }

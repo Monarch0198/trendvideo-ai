@@ -8,3 +8,4 @@ node_modules/
 *.sqlite
 *.sqlite-*
 *.sql.gz
+__pycache__/

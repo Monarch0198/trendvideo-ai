@@ -19,3 +19,5 @@ server/*.test.mjs
 **/*.pgbak
 **/*.crt
 **/*.sql.gz
+# The native CLI prototype is an offline benchmark only.
+server/audio-mux.mjs

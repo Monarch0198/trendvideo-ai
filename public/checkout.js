@@ -99,6 +99,7 @@
         throw new Error('Не удалось проверить счёт. Оплата не запускалась.');
       }
       await store.save(submitted.orderId, images);
+      globalThis.tvSound?.remember(submitted.orderId);
       showStatus('Заказ № ' + submitted.orderId + '. Переходим к ' + (test ? 'тестовой оплате…' : 'оплате…'));
       location.assign(url.href);
     });

@@ -124,6 +124,7 @@
     const video = document.getElementById('videoResult');
     const link = document.getElementById('downloadVideo');
     message('Видео готово. Ссылка поставщика обычно доступна до 24 часов после создания. Сохрани видео сейчас.');
+    globalThis.tvSound?.attach(orderId, accessToken, url);
     video.src = url;
     link.href = url;
     link.rel = 'noopener noreferrer';

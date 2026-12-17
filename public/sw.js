@@ -1,8 +1,8 @@
-const CACHE = 'trendvideo-v9';
+const CACHE = 'trendvideo-v10';
 // Cache the shell on install even if the first page loaded before clients.claim().
 const CORE = [
   '/', '/index.html', '/manifest.webmanifest', '/order-store.js',
-  '/checkout.js', '/payment-flow.js', '/design/theme.css',
+  '/checkout.js', '/scores.js', '/sound.js', '/payment-flow.js', '/design/theme.css',
   '/design/theme.js', '/design/artwork.js'
 ];
 const PUBLIC = new Set([

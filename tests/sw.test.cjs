@@ -18,7 +18,7 @@ function harness() {
   };
   const self = { location: { origin }, addEventListener(name, fn) { handlers[name] = fn; },
     skipWaiting: async () => {}, clients: { claim: async () => {} } };
-  const caches = { open: async () => cache, keys: async () => ['trendvideo-v8', 'trendvideo-v9', 'other-app'],
+  const caches = { open: async () => cache, keys: async () => ['trendvideo-v8', 'trendvideo-v9','trendvideo-v10', 'other-app'],
     delete: async k => deleted.push(k) };
   vm.runInNewContext(source, { self, caches, URL, Response, fetch: (...args) => h.network(...args) });
   h.request = (url, opts = {}) => {
@@ -33,7 +33,7 @@ test('public assets cache; order, payment return, API and external URLs bypass',
   const h = harness();
   await h.request('/');
   await h.request('/design/art/banner-76d812a63b9c.webp');
-  for (const url of ['/order.html', '/order.html?id=synthetic', '/?InvId=1', '/api/order', '/privacy.html', '/unknown', 'https://other.invalid/']) {
+  for (const url of ['/order.html', '/order.html?id=synthetic', '/?InvId=1', '/api/order', '/api/sound-source','/media/ffmpeg-core.wasm','/sound-worker.js', '/privacy.html', '/unknown', 'https://other.invalid/']) {
     assert.equal(h.request(url), undefined, url);
   }
   assert.equal(h.entries.size, 2);
@@ -71,11 +71,11 @@ test('installation fetches public core without credentials; activation preserves
   const h = harness(); const options = [];
   h.network = async (url, opts) => { options.push(opts); return h.response(); };
   await h.lifecycle('install');
-  assert.equal(h.entries.size, 9);
-  assert.equal(options.length, 9);
+  assert.equal(h.entries.size, 11);
+  assert.equal(options.length, 11);
   assert.ok(options.every(o => o.credentials === 'omit' && o.redirect === 'error'));
   await h.lifecycle('activate');
-  assert.deepEqual(h.deleted, ['trendvideo-v8']);
+  assert.deepEqual(h.deleted, ['trendvideo-v8','trendvideo-v9']);
 });
 
 test('installation releases every non-cacheable response without storing it',async()=>{
@@ -86,6 +86,6 @@ test('installation releases every non-cacheable response without storing it',asy
     body:{async cancel(){cancelled++;}}
   });
   await h.lifecycle('install');
-  assert.equal(cancelled,9);
+  assert.equal(cancelled,11);
   assert.equal(h.entries.size,0);
 });
