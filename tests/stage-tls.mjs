@@ -38,7 +38,14 @@ process.stdin.on('data',data=>{
     .update(origin+'\napprove:'+until+':'+id).digest('hex'));
   console.log('approved');
 });
-stage = await startStage({until,root,origin,key,host,port:0,fresh:true});
+let database;
+if (process.env.TRENDVIDEO_TEST_RUNTIME==='postgres') {
+  const {fixtureDB}=await import('./postgres-harness.mjs');
+  database=fixtureDB();
+  await database.setup();
+  await database.budget();
+}
+stage = await startStage({until,root,origin,key,host,port:0,fresh:!database,database});
 console.log(origin);
 process.once('SIGTERM',async()=>{
   process.stdin.destroy();

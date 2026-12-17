@@ -27,7 +27,7 @@ export function trackTasks() {
 
 // Closed integration stage. No implicit environment bindings or provider keys.
 // Inject the stage key only for this HTTPS origin, never in the query string.
-export async function startStage({root,origin,key,until,diagnostics=false,port=8080,host='0.0.0.0',fresh=false}) {
+export async function startStage({root,origin,key,until,database,diagnostics=false,port=8080,host='0.0.0.0',fresh=false}) {
   if (!/^[a-f0-9]{64}$/.test(key || '')) throw Error('Stage access key required');
   const login = until === undefined ? null : deviceLogin({root,key,origin,until});
   const expected = Buffer.from(key);
@@ -57,7 +57,7 @@ export async function startStage({root,origin,key,until,diagnostics=false,port=8
     finally { await tick.drain(); }
     if (diagnostics) console.log('TV_TICK');
   },{onError:()=>console.warn('Scheduled task failed')});
-  const DB = openStage(root,{fresh});
+  const DB = database ?? openStage(root,{fresh});
   env = Object.freeze({DB,ASSETS,STAGE_ORIGIN:origin,ROBOKASSA_MODE:'test',PAID_GENERATION_ENABLED:'false'});
   try {
     server.listen(port,host);
@@ -66,7 +66,7 @@ export async function startStage({root,origin,key,until,diagnostics=false,port=8
   } catch (e) {
     if (server.listening) server.close();
     await scheduler.stop();
-    DB.close();
+    await DB.close();
     throw e;
   }
   return {
@@ -77,7 +77,7 @@ export async function startStage({root,origin,key,until,diagnostics=false,port=8
         const closed = new Promise(resolve=>server.close(resolve));
         await Promise.all([closed,scheduler.stop()]);
         await tasks.drain();
-        DB.close();
+        await DB.close();
       })();
     }
   };

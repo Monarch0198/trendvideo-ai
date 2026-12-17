@@ -1,0 +1,11 @@
+{
+  "name": "trendvideo-runtime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

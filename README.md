@@ -1,3 +1,7 @@
+# TrendVideo AI — PostgreSQL
+
+Ветка `feat/postgresql-runtime` запускает закрытый сервер Node.js 24 с PostgreSQL. [Подключение, миграции, архив и перенос](docs/postgresql-runtime.md) · [Результаты испытаний и расчёт расходов Amvera](docs/postgresql-report.md). Внешние интеграции веб-процесса отключены.
+
 # TrendVideo AI — Cloudflare Worker
 
 Актуальные инструкции для ветки PR №13 — [локальные проверки](tests/README.md) и [порядок запуска](docs/prelaunch-checklist.md). Для формы поддержки нужны миграция 0007 после 0001–0006 и отдельный секрет Worker `SUPPORT_RATE_KEY` из 64 шестнадцатеричных символов. [Лимиты и очистка](docs/support-limits.md).

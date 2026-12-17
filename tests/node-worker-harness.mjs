@@ -28,8 +28,8 @@ export function installMockFetch(provider) {
 
 // In-process Worker lifecycle only: no HTTP listener, no real secrets, no
 // production paths. Reuses unchanged fetch/scheduled handlers and test fixtures.
-export function createNodeWorker(worker, bindings, temporaryDirectory) {
-  const DB = openPrototypeDB(temporaryDirectory);
+export function createNodeWorker(worker, bindings, temporaryDirectory, providedDB) {
+  const DB = providedDB ?? openPrototypeDB(temporaryDirectory);
   const env = { ...bindings, DB, ASSETS: { fetch: async () => new Response('Not found', { status: 404 }) } };
   const pending = new Set();
   const ctx = { waitUntil(task) {
@@ -57,7 +57,7 @@ export function createNodeWorker(worker, bindings, temporaryDirectory) {
       if (closed) return;
       closed = true;
       while (pending.size) await Promise.all([...pending]);
-      DB.close();
+      await DB.close();
     }
   };
 }

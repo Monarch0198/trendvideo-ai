@@ -4,9 +4,10 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
+const postgresRuntime = process.env.TRENDVIDEO_TEST_RUNTIME === 'postgres';
 const sqliteRuntime = process.env.TRENDVIDEO_TEST_RUNTIME === 'sqlite';
-const { Miniflare, convertV4MiniflareOptions } = sqliteRuntime ? {} : require('miniflare');
-const nodeHarness = sqliteRuntime ? require('./node-worker-harness.mjs') : null;
+const { Miniflare, convertV4MiniflareOptions } = postgresRuntime || sqliteRuntime ? {} : require('miniflare');
+const nodeHarness = postgresRuntime || sqliteRuntime ? require('./node-worker-harness.mjs') : null;
 let restoreMockFetch;
 
 const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
@@ -77,13 +78,15 @@ function localWorker(settings = {}, resourcePersistencePath) {
       ROBOKASSA_PASSWORD_2: 'local-result', ...settings
     }
   };
-  if (sqliteRuntime) {
-    return nodeHarness.createNodeWorker(require('../src/index.js').default, options.bindings, resourcePersistencePath);
+  if (postgresRuntime || sqliteRuntime) {
+    return nodeHarness.createNodeWorker(require('../src/index.js').default, options.bindings, resourcePersistencePath,
+      postgresRuntime ? require('./postgres-harness.mjs').fixtureDB(resourcePersistencePath) : undefined);
   }
   return new Miniflare({...convertV4MiniflareOptions(options), resourcePersistencePath});
 }
 
 async function setupSchema(db, beforeMigration) {
+  if (postgresRuntime) return db.setup(beforeMigration);
   await db.exec(readFileSync('tests/legacy-schema.sql','utf8').trim());
   await db.exec("INSERT INTO users(id) VALUES ('fixture')");
   if (beforeMigration) await beforeMigration(db);
@@ -94,6 +97,7 @@ async function setupSchema(db, beforeMigration) {
 }
 
 async function setupBudget(database) {
+  if (postgresRuntime) return database.budget();
   for (const name of ['0003_mixmedia_budget.sql','0004_mixmedia_jobs.sql','0005_order_consents.sql','0006_operator_monitor.sql','0007_support_limits.sql']) {
     const sql = readFileSync('migrations/'+name, 'utf8');
     for (const statement of sql.split('-- statement')) {
@@ -109,7 +113,7 @@ async function tick(worker, scheduledTime = Date.now()) {
 }
 
 before(async () => {
-  if (sqliteRuntime) restoreMockFetch = nodeHarness.installMockFetch(provider);
+  if (postgresRuntime || sqliteRuntime) restoreMockFetch = nodeHarness.installMockFetch(provider);
   mf = localWorker({ PAID_GENERATION_ENABLED: 'true' });
   db = (await mf.getBindings()).DB;
   await setupSchema(db);
@@ -803,8 +807,8 @@ test('migration: keeps six legacy states intact and enforces unique order and ta
     const indexes = (await database.prepare('PRAGMA index_list(orders)').all()).results;
     assert.deepEqual(indexes.map(i => i.name).filter(n => n.startsWith('orders_')).sort(),
       ['orders_distinct_invoice', 'orders_distinct_task', 'orders_pending_start', 'orders_video_expiry']);
-    await assert.rejects(database.prepare("INSERT INTO orders (id,user_id,amount_kopecks) VALUES ('order-1','fixture',2900)").run(), /UNIQUE/);
-    await assert.rejects(database.prepare("UPDATE orders SET generation_task_id='task-3' WHERE id='order-2'").run(), /UNIQUE/);
+    await assert.rejects(database.prepare("INSERT INTO orders (id,user_id,amount_kopecks) VALUES ('order-1','fixture',2900)").run(), postgresRuntime ? {code:'23505'} : /UNIQUE/);
+    await assert.rejects(database.prepare("UPDATE orders SET generation_task_id='task-3' WHERE id='order-2'").run(), postgresRuntime ? {code:'23505'} : /UNIQUE/);
     assert.deepEqual((await database.prepare(select).all()).results, original);
     assert.deepEqual(calls, []);
   } finally { await worker.dispose(); }
@@ -936,9 +940,9 @@ test('all seven tables: both migrations preserve values, references, indexes and
     assert.equal((await all('PRAGMA table_info(orders)')).length,24);
     assert.deepEqual(await all("PRAGMA foreign_key_check"),[]);
     // PRAGMA integrity_check runs separately on local SQLite. D1 does not support it.
-    await assert.rejects(local.prepare("UPDATE balances SET amount_kopecks=-1").run(),/CHECK/);
-    await assert.rejects(local.prepare("UPDATE balance_transactions SET idempotency_key='k1' WHERE id='t2'").run(),/UNIQUE/);
-    await assert.rejects(local.prepare("UPDATE order_recovery_codes SET order_id='unknown'").run(),/FOREIGN KEY/);
+    await assert.rejects(local.prepare("UPDATE balances SET amount_kopecks=-1").run(),postgresRuntime ? {code:'23514'} : /CHECK/);
+    await assert.rejects(local.prepare("UPDATE balance_transactions SET idempotency_key='k1' WHERE id='t2'").run(),postgresRuntime ? {code:'23505'} : /UNIQUE/);
+    await assert.rejects(local.prepare("UPDATE order_recovery_codes SET order_id='unknown'").run(),postgresRuntime ? {code:'23503'} : /FOREIGN KEY/);
     assert.deepEqual(calls,[]);
   } finally {await worker.dispose()}
 });
@@ -1708,9 +1712,12 @@ test('support: mail redirect is rejected without following or retrying', async (
 
 test('trigger accounting differs by runtime but RETURNING identifies only the claimed row', async () => {
   await db.exec('CREATE TABLE changed(id INTEGER PRIMARY KEY); CREATE TABLE audit_log(id INTEGER)');
-  await db.prepare('CREATE TRIGGER audit_change AFTER INSERT ON changed BEGIN INSERT INTO audit_log VALUES(NEW.id); END').run();
+  if (postgresRuntime) await db.exec(`CREATE FUNCTION audit_change_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN INSERT INTO audit_log VALUES(NEW.id); RETURN NEW; END $$;
+    CREATE TRIGGER audit_change AFTER INSERT ON changed FOR EACH ROW EXECUTE FUNCTION audit_change_fn()`);
+  else await db.prepare('CREATE TRIGGER audit_change AFTER INSERT ON changed BEGIN INSERT INTO audit_log VALUES(NEW.id); END').run();
   const result = await db.prepare('INSERT INTO changed VALUES(1) RETURNING id').all();
-  assert.equal(result.meta.changes, sqliteRuntime ? 1 : 2);
+  assert.equal(result.meta.changes, postgresRuntime || sqliteRuntime ? 1 : 2);
   assert.deepEqual(result.results,[{id:1}]);
   const audit = await db.prepare('SELECT id FROM audit_log').all();
   assert.equal(audit.meta.changes,0);
