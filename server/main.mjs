@@ -18,19 +18,35 @@ async function main() {
   } else if (command === 'restore' && archive) {
     await restoreStage(root,archive,secret);
   } else if (command === 'serve') {
-    const service = await startStage({root,origin,key,fresh:process.env.TV_STAGE_INIT==='once'});
+    const diagnostics=process.env.TV_STAGE_CHECK==='synthetic';
+    const until=process.env.TV_STAGE_UNTIL===undefined?undefined:Number(process.env.TV_STAGE_UNTIL);
+    if (diagnostics) {
+      if (!until || Date.now()>=until || process.env.TV_STAGE_INIT) throw Error('Invalid diagnostic window');
+      const { exercise }=await import('./stage-check.mjs');
+      await exercise(root,origin,secret);
+    }
+    const service = await startStage({root,origin,key,until,diagnostics,fresh:process.env.TV_STAGE_INIT==='once'});
+    const controller=new AbortController();
+    const ingress=diagnostics ? import('./stage-ingress.mjs')
+      .then(m=>m.checkIngress(origin,key,controller.signal)).catch(()=>{
+        if (!controller.signal.aborted) console.warn('TV_INGRESS failed');
+      }) : undefined;
     let stopping = false;
     async function stop() {
       if (stopping) return;
       stopping = true;
       const deadline = setTimeout(()=>process.exit(1),45_000);
-      try { await service.close(); }
+      controller.abort();
+      try {
+        await Promise.all([service.close(),ingress]);
+        console.log('TV_STOP');
+      }
       catch { process.exitCode = 1; }
       finally { clearTimeout(deadline); }
     }
     process.on('SIGTERM',stop);
     process.on('SIGINT',stop);
-    console.log('Synthetic stage ready');
+    console.log('Synthetic stage ready',process.version,process.getuid());
     return;
   } else throw Error('Invalid command');
   console.log('Storage operation complete');

@@ -5,6 +5,7 @@ import worker from '../src/index.js';
 import { createHttpBoundary } from './http-boundary.mjs';
 import { createStaticAssets } from './static-assets.mjs';
 import { createScheduler } from './scheduler.mjs';
+import { deviceLogin } from './stage-login.mjs';
 import { openStage } from './storage.mjs';
 
 export function trackTasks() {
@@ -26,11 +27,13 @@ export function trackTasks() {
 
 // Closed integration stage. No implicit environment bindings or provider keys.
 // Inject the stage key only for this HTTPS origin, never in the query string.
-export async function startStage({root,origin,key,port=8080,host='0.0.0.0',fresh=false}) {
+export async function startStage({root,origin,key,until,diagnostics=false,port=8080,host='0.0.0.0',fresh=false}) {
   if (!/^[a-f0-9]{64}$/.test(key || '')) throw Error('Stage access key required');
+  const login = until === undefined ? null : deviceLogin({root,key,origin,until});
   const expected = Buffer.from(key);
   function authorize(req,target) {
     if (req.method === 'GET' && target.pathname === '/api/health') return true;
+    if (login && (target.pathname==='/stage/login' || login.authorized(req.headers.cookie))) return true;
     const value = req.headers['x-tv-probe-key'];
     return /^[a-f0-9]{64}$/.test(value || '') && timingSafeEqual(expected,Buffer.from(value));
   }
@@ -39,12 +42,14 @@ export async function startStage({root,origin,key,port=8080,host='0.0.0.0',fresh
   let closing, env;
   const server = createHttpBoundary(request => {
     if (closing) return new Response(null,{status:503});
+    if (login && new URL(request.url).pathname==='/stage/login') return tasks.track(login.login(request));
     return tasks.track(worker.fetch(request,env,tasks));
   },{origin,authorize});
   const scheduler = createScheduler(async event => {
     const tick = trackTasks();
     try { await worker.scheduled(event,env,tick); }
     finally { await tick.drain(); }
+    if (diagnostics) console.log('TV_TICK');
   },{onError:()=>console.warn('Scheduled task failed')});
   const DB = openStage(root,{fresh});
   env = Object.freeze({DB,ASSETS,STAGE_ORIGIN:origin,ROBOKASSA_MODE:'test',PAID_GENERATION_ENABLED:'false'});
