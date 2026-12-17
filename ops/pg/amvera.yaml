@@ -1,0 +1,13 @@
+meta:
+  environment: docker
+  toolchain:
+    name: docker
+    version: "20"
+build:
+  dockerfile: Dockerfile
+run:
+  containerPort: 5432
+  servicePort: 5432
+  persistenceMount: /data
+  singleton: true
+serviceType: compute

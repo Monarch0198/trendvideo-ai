@@ -1,3 +1,4 @@
+import { enginePath, policy } from './media.mjs';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -32,6 +33,7 @@ function headersFor(req) {
   const headers=new Headers();
   const excluded=new Set([...hop,...String(req.headers.connection||'').toLowerCase().split(',').map(s=>s.trim())]);
   for(const [name,value] of Object.entries(req.headers)) {
+    if(name==='if-none-match' && req.headersDistinct['x-tv-probe-key']) continue;
     if(excluded.has(name)||name==='host'||name==='x-tv-probe-key'||name==='forwarded'||name.startsWith('x-forwarded-')||name.startsWith('cf-')||name==='x-real-ip'||name==='true-client-ip') continue;
     if(value!==undefined) headers.set(name,Array.isArray(value)?value.join(', '):value);
   }
@@ -85,7 +87,13 @@ export function createHttpBoundary(handle,{origin,maxBytes=photoLimit,maxActive=
       for(const [name,value] of response.headers) if(name!=='set-cookie'&&!excluded.has(name)) res.setHeader(name,value);
       const cookies=response.headers.getSetCookie();
       if(cookies.length) res.setHeader('Set-Cookie',cookies);
-      if(authorize||target.pathname==='/api'||target.pathname.startsWith('/api/')||target.pathname==='/order'||target.pathname==='/order.html'||response.status>=400||cookies.length) {
+      const reusable=asset && enginePath(req.url) && !req.headersDistinct['x-tv-probe-key'] &&
+        !req.headersDistinct.authorization && !req.headersDistinct.range &&
+        [200,304].includes(response.status) && response.headers.get('Cache-Control')===policy;
+      if(reusable && !cookies.length) {
+        res.setHeader('Referrer-Policy','no-referrer');
+        if(response.status===200) res.setHeader('Content-Length',response.headers.get('Content-Length'));
+      } else if(authorize||enginePath(target.pathname)||target.pathname==='/api'||target.pathname.startsWith('/api/')||target.pathname==='/order'||target.pathname==='/order.html'||response.status>=400||cookies.length) {
         res.setHeader('Cache-Control','no-store'); res.setHeader('Referrer-Policy','no-referrer');
       }
       res.setHeader('X-Content-Type-Options','nosniff');

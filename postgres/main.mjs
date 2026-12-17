@@ -1,7 +1,8 @@
 import { createProviderFetch } from '../server/provider-egress.mjs';
 import { startStage } from '../server/stage.mjs';
 import { database,managedConfig,poolFor } from './database.mjs';
-import { migrate,verify } from './migrate.mjs';
+import { checkRuntime } from './runtime-check.mjs';
+import { migrate } from './migrate.mjs';
 import { backup,restore,convertD1 } from './archive.mjs';
 
 process.umask(0o077);
@@ -20,12 +21,7 @@ async function main() {
     if(command==='backup' && path) return await backup(pool,path,secret);
     if(command==='restore' && path) return await restore(pool,path,secret);
     if(command!=='serve') throw Error('Invalid command');
-    await verify(pool);
-    const {rows:[role]}=await pool.query(`SELECT rolsuper,rolcreatedb,rolcreaterole,
-      has_schema_privilege(current_schema,'CREATE') AS ddl,
-      has_table_privilege('tv_migrations','UPDATE,INSERT,DELETE,TRUNCATE') AS ledger
-      FROM pg_roles WHERE rolname=current_user`);
-    if(!role || Object.values(role).some(Boolean)) throw Error('Restricted runtime role required');
+    await checkRuntime(pool);
     service=await startStage({root:'/data',origin,key,until:until===undefined?undefined:Number(until),
       database:database(pool)});
     let stopping=false;

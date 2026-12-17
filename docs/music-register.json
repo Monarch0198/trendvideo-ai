@@ -1,0 +1,54 @@
+{
+  "source": "da8cf2de8bdc14ea6973524c806863bd3f8eea77a038591840fa45e14709aa75",
+  "algorithm": "SHA-256",
+  "tracks": [
+    {
+      "title": "Фотоальбом · фортепиано",
+      "wav": "24fa8436a1796358a39e8d50a147889bc4268724699e94930c333125f25373fa"
+    },
+    {
+      "title": "Медовый свет · вальс",
+      "wav": "39108e6ca509e7524a3a4b69d1863793dc5238f71830736538cc8f8029716812"
+    },
+    {
+      "title": "Морской бриз · босанова",
+      "wav": "3600a96cff9dacd37110e1c94cc69a809926b7a5750c0e3ed82608841511859c"
+    },
+    {
+      "title": "Мягкий фокус · лоу-фай",
+      "wav": "8f58740d3ddba31cad475f4f7802ded26c2dc9c6fa63ce37d4c781fa77129383"
+    },
+    {
+      "title": "Неон · синтвейв",
+      "wav": "c75ee31beeb6777cfb86077c03805dd638bdbd0a8f6fb7071b0a119f36db904e"
+    },
+    {
+      "title": "Взлёт · поп",
+      "wav": "c9750ead8446ce22d12d7b186ef906115ce9a69291c64345f9f31f64da759f7e"
+    },
+    {
+      "title": "До рассвета · эмбиент",
+      "wav": "1651afdf5b0ee0d351a5c9bd69d2cc94a24707d975ea64b97160d7d611c07e86"
+    },
+    {
+      "title": "Летняя веранда · фолк",
+      "wav": "0ac7911bb18a675616086dba0f81c7a1b242c06831a3cfc5b78610c2d7a398ac"
+    },
+    {
+      "title": "Огни города · диско",
+      "wav": "70252cf87065c95081d3b2c872b71ae34fdbf029d554c914bbe00cdc2af7b2bc"
+    },
+    {
+      "title": "В титрах · кино",
+      "wav": "711a886dc8eb98f2dd32eac7b4a4442cb586f27ddcf59a1b3c1358afa0e8712e"
+    },
+    {
+      "title": "Лунная шкатулка · челеста",
+      "wav": "960a82075eaeb59f6bee1396c6d384cfb5e8d162a33eb90b18f3caea398b48fb"
+    },
+    {
+      "title": "Прогулка · фанк",
+      "wav": "30e00c228e90e37a33b80acdbae84bb8a5ae4f768d2cec3492eb2df9d8879ac5"
+    }
+  ]
+}
