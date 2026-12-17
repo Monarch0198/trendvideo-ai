@@ -77,13 +77,15 @@ function plain(text, status = 200) {
   });
 }
 
-function getOrigin(request) {
+function getOrigin(request, env) {
   const origin = request.headers.get("Origin") || "";
+  if (env.STAGE_ORIGIN) return env.STAGE_ORIGIN;
   return SITE_ORIGINS.has(origin) ? origin : "https://trendvideo-ai.ru";
 }
 
-function validOrigin(request) {
+function validOrigin(request, env) {
   const origin = request.headers.get("Origin");
+  if (env.STAGE_ORIGIN) return !origin || (origin === env.STAGE_ORIGIN && origin === new URL(request.url).origin);
   return !origin || SITE_ORIGINS.has(origin);
 }
 
@@ -116,8 +118,8 @@ function checkoutSettings(env) {
 }
 
 async function checkoutConfig(request, env) {
-  const origin = getOrigin(request);
-  if (request.method !== "GET" || !validOrigin(request)) {
+  const origin = getOrigin(request, env);
+  if (request.method !== "GET" || !validOrigin(request, env)) {
     return json({ error: "Недопустимый запрос" }, 403, origin);
   }
   const { test, available } = checkoutSettings(env);
@@ -125,9 +127,9 @@ async function checkoutConfig(request, env) {
 }
 
 async function createOrder(request, env) {
-  const origin = getOrigin(request);
+  const origin = getOrigin(request, env);
 
-  if (!validOrigin(request)) {
+  if (!validOrigin(request, env)) {
     return json({ error: "Недопустимый источник запроса" }, 403, origin);
   }
 
@@ -230,29 +232,30 @@ async function createOrder(request, env) {
 
   let invoiceId;
   try {
-    await env.DB.prepare(`
+    // Keep the email in the same transaction as the reserve, consent and
+    // order token. Rejected checkouts must leave no new contact record.
+    const addUser = env.DB.prepare(`
       INSERT INTO users (id, email, created_at)
       VALUES (?, ?, datetime('now'))
       ON CONFLICT DO NOTHING
-    `).bind(crypto.randomUUID(), email).run();
+    `).bind(crypto.randomUUID(), email);
 
-    const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
-    if (!user?.id) throw new Error("Missing user");
     // The unique index arbitrates concurrent invoice reservations. Never
     // retry an ambiguous write or return a new link for a repeated order.
     for (let attempt = 0; attempt < 5; attempt++) {
       invoiceId = String(randomInt(100000000, 1000000000));
       try {
         await env.DB.batch([
+          addUser,
           env.DB.prepare(`
             INSERT OR ABORT INTO orders
             (id, user_id, amount_kopecks, status, created_at, updated_at,
              email, video_mode, duration, resolution, prompt, payment_provider,
              provider_payment_id, photo_count, photo_key_until)
-            VALUES (?, ?, ?, 'created', datetime('now'), datetime('now'),
+            VALUES (?, (SELECT id FROM users WHERE email = ?), ?, 'created', datetime('now'), datetime('now'),
                     ?, ?, ?, ?, ?, ?, ?, ?, unixepoch() + 86400)
           `).bind(
-            orderId, user.id, amountKopecks, email, mode, duration, resolution,
+            orderId, email, amountKopecks, email, mode, duration, resolution,
             prompt, provider, invoiceId, body.imageCount
           ),
           env.DB.prepare(`
@@ -315,9 +318,9 @@ async function createOrder(request, env) {
 }
 
 async function createTestOrder(request, env) {
-  const origin = getOrigin(request);
+  const origin = getOrigin(request, env);
 
-  if (!validOrigin(request)) {
+  if (!validOrigin(request, env)) {
     return json({ error: "Недопустимый источник запроса" }, 403, origin);
   }
 
@@ -403,9 +406,9 @@ async function createTestOrder(request, env) {
 }
 
 async function validateGeneration(request, env) {
-  const origin = getOrigin(request);
+  const origin = getOrigin(request, env);
 
-  if (!validOrigin(request)) {
+  if (!validOrigin(request, env)) {
     return json({ error: "Недопустимый источник запроса" }, 403, origin);
   }
 
@@ -474,12 +477,12 @@ async function validateGeneration(request, env) {
 const verifiedTicket = "length(trim(technical_ticket, char(9,10,11,12,13,32,160))) > 0";
 
 async function getOrder(request, env) {
-  const origin = getOrigin(request);
+  const origin = getOrigin(request, env);
   const url = new URL(request.url);
   const id = url.searchParams.get("id");
   // Older cached clients used a query parameter. New requests keep the
   // order credential out of URLs and access logs.
-  if (request.method !== "GET" || !validOrigin(request)) {
+  if (request.method !== "GET" || !validOrigin(request, env)) {
     return json({ error: "Недопустимый запрос" }, 403, origin);
   }
   const token = credential(request, id, url.searchParams.get("token"));
@@ -534,8 +537,8 @@ async function getOrder(request, env) {
 }
 
 async function orderPhotoKey(request, env) {
-  const origin = getOrigin(request);
-  if (request.method !== "POST" || !validOrigin(request) || !env.DB) {
+  const origin = getOrigin(request, env);
+  if (request.method !== "POST" || !validOrigin(request, env) || !env.DB) {
     return json({ error: "Недопустимый запрос" }, 403, origin);
   }
   const { orderId } = await request.json().catch(() => null) ?? {};
@@ -565,7 +568,11 @@ async function robokassaResult(request, env) {
     return plain("Database unavailable", 503);
   }
 
-  const form = await request.formData();
+  const form = await request.formData().catch(() => null);
+  if (!form || ["InvId", "OutSum", "SignatureValue"].some(field =>
+    form.getAll(field).length !== 1 || typeof form.get(field) !== "string")) {
+    return plain("Bad request", 400);
+  }
 
   const outSum = String(form.get("OutSum") || "");
   const invoiceId = String(form.get("InvId") || "");
@@ -666,9 +673,9 @@ async function mixMedia(path, env, kind, options = {}) {
 }
 
 async function startGeneration(request, env) {
-  const origin = getOrigin(request);
+  const origin = getOrigin(request, env);
 
-  if (!validOrigin(request)) {
+  if (!validOrigin(request, env)) {
     return json({ error: "Недопустимый источник запроса" }, 403, origin);
   }
 
@@ -915,9 +922,8 @@ async function dispatchJob(env, attempt, origin) {
         throw new Error("Generation task was not saved");
       }
     } catch {
-      // Internal identifiers allow support to reconcile the accepted task.
-      // Never log the access token, API key, prompt or uploaded images.
-      console.error("Generation task requires reconciliation", orderId, taskId);
+      // Reconcile using the persisted attempt, never log provider-controlled data.
+      console.error("Generation task requires reconciliation");
       return pendingStart(origin, 503);
     }
 
@@ -963,8 +969,9 @@ async function finishGeneration(db, orderId, order, status, videoUrl = null) {
     SET status = ?, updated_at = datetime('now'), video_url = ?,
         video_url_until = CASE WHEN ? IS NULL THEN NULL ELSE unixepoch() + 86400 END
     WHERE id = ? AND status = 'generating' AND generation_task_id = ?
-  `).bind(status, videoUrl, videoUrl, orderId, order.generation_task_id).run();
-  if (saved.meta?.changes === 1) return true;
+    RETURNING id
+  `).bind(status, videoUrl, videoUrl, orderId, order.generation_task_id).first();
+  if (saved) return true;
   const current = await db.prepare(`
     SELECT status FROM orders WHERE id = ? AND generation_task_id = ?
   `).bind(orderId, order.generation_task_id).first();
@@ -972,9 +979,9 @@ async function finishGeneration(db, orderId, order, status, videoUrl = null) {
 }
 
 async function generationStatus(request, env) {
-  const origin = getOrigin(request);
+  const origin = getOrigin(request, env);
 
-  if (!validOrigin(request)) {
+  if (!validOrigin(request, env)) {
     return json({ error: "Недопустимый источник запроса" }, 403, origin);
   }
 
@@ -1110,8 +1117,8 @@ async function checkTask(env,orderId,order,origin) {
 }
 
 async function sendSupportMessage(request, env) {
-  const origin = getOrigin(request);
-  if (!validOrigin(request)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
+  const origin = getOrigin(request, env);
+  if (!validOrigin(request, env)) return json({ error: "Недопустимый источник запроса" }, 403, origin);
   if (request.method !== "POST") return json({ error: "Метод не поддерживается" }, 405, origin);
   if (!env.RESEND_API_KEY) return json({ error: "Почта поддержки пока не настроена" }, 503, origin);
 
@@ -1203,7 +1210,7 @@ export default {
       return new Response(null, {
         status: 204,
         headers: {
-          "Access-Control-Allow-Origin": getOrigin(request),
+          "Access-Control-Allow-Origin": getOrigin(request, env),
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
           "Access-Control-Allow-Headers": "Content-Type, Authorization"
         }
@@ -1213,7 +1220,7 @@ export default {
     try {
       if (path === monitorCallbackPath) return await monitorCallback(request,env);
       if (path === callbackPath) return await callback(request,env);
-      if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request));
+      if (path === "/api/health") return json({ status: "ok", service: "TrendVideo AI" }, 200, getOrigin(request, env));
       if (path === "/api/checkout-config") return await checkoutConfig(request, env);
       if (path === "/api/create-order") return await createOrder(request, env);
       if (path === "/api/order-photo-key") return await orderPhotoKey(request, env);
@@ -1233,7 +1240,7 @@ export default {
 
       return env.ASSETS.fetch(request);
     } catch {
-      return json({ error: "Внутренняя ошибка сервера" }, 500, getOrigin(request));
+      return json({ error: "Внутренняя ошибка сервера" }, 500, getOrigin(request, env));
     }
   }
 };

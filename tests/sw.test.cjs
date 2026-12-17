@@ -77,3 +77,15 @@ test('installation fetches public core without credentials; activation preserves
   await h.lifecycle('activate');
   assert.deepEqual(h.deleted, ['trendvideo-v8']);
 });
+
+test('installation releases every non-cacheable response without storing it',async()=>{
+  const h = harness();
+  let cancelled = 0;
+  h.network = async()=>({
+    ...h.response({'Cache-Control':'no-store'}),
+    body:{async cancel(){cancelled++;}}
+  });
+  await h.lifecycle('install');
+  assert.equal(cancelled,9);
+  assert.equal(h.entries.size,0);
+});

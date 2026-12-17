@@ -33,6 +33,8 @@ self.addEventListener('install', event => {
           const url = new URL(path, self.location.origin).href;
           const response = await fetch(url, { credentials: 'omit', cache: 'reload', redirect: 'error' });
           if (cacheable(response)) await cache.put(url, response);
+          // Release the install fetch slot even on a private/no-store stage.
+          else await response.body?.cancel();
         } catch { /* Installation can proceed without an optional offline copy. */ }
       }));
     } catch { /* Storage may be disabled or full. */ }

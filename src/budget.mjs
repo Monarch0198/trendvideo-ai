@@ -96,8 +96,9 @@ async function notify(env, row, cfg) {
     UPDATE mixmedia_state SET retry_band=?,alert_retry_at=unixepoch()+300
     WHERE poll_owner=? AND poll_until>unixepoch()
       AND (retry_band IS NOT ? OR alert_retry_at<=unixepoch())
-  `).bind(band, row.poll_owner, band).run();
-  if (claim.meta.changes !== 1) return;
+    RETURNING id
+  `).bind(band, row.poll_owner, band).first();
+  if (!claim) return;
   try {
     if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) throw new Error();
     const response = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/sendMessage', {
@@ -135,9 +136,10 @@ export async function pollBudget(env) {
     const saved = await env.DB.prepare(`
       UPDATE mixmedia_state SET balance_u=?, rub_u=?, buffer_u=?, config_id=?, observed_at=?
       WHERE poll_owner=? AND poll_until>unixepoch()
+      RETURNING id
     `).bind(balance?.units ?? null, balance?.rub ?? null, balance?.buffer ?? null,
-      cfg?.id ?? null, balance === null ? null : lease.started, owner).run();
-    if (saved.meta.changes !== 1) return;
+      cfg?.id ?? null, balance === null ? null : lease.started, owner).first();
+    if (!saved) return;
     const row = await env.DB.prepare('SELECT * FROM mixmedia_budget WHERE poll_owner=?').bind(owner).first();
     if (row) await notify(env, row, cfg);
   } finally {
