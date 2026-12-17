@@ -1,10 +1,11 @@
+import { createProviderFetch } from '../server/provider-egress.mjs';
 import { startStage } from '../server/stage.mjs';
 import { database,managedConfig,poolFor } from './database.mjs';
 import { migrate,verify } from './migrate.mjs';
 import { backup,restore,convertD1 } from './archive.mjs';
 
 process.umask(0o077);
-globalThis.fetch=async()=>{throw Error('External requests disabled');};
+globalThis.fetch=createProviderFetch({enabled:[]});
 const [command='serve',path,destination]=process.argv.slice(2);
 const {TV_STAGE_ORIGIN:origin,TV_STAGE_KEY:key,TV_BACKUP_KEY:secret,TV_STAGE_UNTIL:until}=process.env;
 
