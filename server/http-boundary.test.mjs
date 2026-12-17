@@ -42,3 +42,48 @@ test('concurrent request cap rejects extra request without invoking handler',asy
   const first=send('/api/test');await started.promise;
   try {assert.equal((await send('/api/test')).status,503);assert.equal(calls,1);} finally {resolve();await first;}
 });
+
+test('connection options cannot downgrade explicit credentials or discard Origin', async t=>{
+  let calls = 0;
+  const send = await fixture(t,()=>{calls++;return new Response('bad');});
+  for (const field of ['Authorization','Origin','Cookie','Content-Type','X-TV-Probe-Key']) {
+    const result = await send('/api/order',{headers:{Connection:field,Authorization:'Bearer invalid',Cookie:'fixture=ok',Origin:origin}});
+    assert.equal(result.status,400);
+  }
+  assert.equal(calls,0);
+});
+
+test('body limits apply per route and the stage key never reaches the Worker',async t=>{
+  let calls = 0;
+  const send = await fixture(t,req=>{
+    calls++;
+    assert.equal(req.headers.has('x-tv-probe-key'),false);
+    return new Response('ok');
+  });
+  const post = {method:'POST',headers:{'X-TV-Probe-Key':'synthetic'}};
+  for (const [path,limit] of [['support',65536],['operator-telegram',32768],['mixmedia-callback',65536],
+    ['robokassa-result',65536],['start-generation',10065536],['validate-generation',10065536]]) {
+    const body = 'a'.repeat(limit);
+    assert.equal((await send('/api/'+path,post,[body])).status,200,path);
+    assert.equal((await send('/api/'+path,post,[body,'x'])).status,413,path);
+  }
+  assert.equal(calls,6);
+});
+
+test('browser asset fan-out neither exhausts nor bypasses the API cap',async t=>{
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  let assets = 0;
+  const send = await fixture(t,async req=>{
+    if (!new URL(req.url).pathname.startsWith('/api/')) {
+      if (++assets === 9) entered.resolve();
+      await gate.promise;
+    }
+    return new Response('ok');
+  },{maxActive:1});
+  const burst = Array.from({length:9},(_,i)=>send('/design/art/'+i+'.webp'));
+  try {
+    await Promise.race([entered.promise,Promise.race(burst).then(()=>assert.fail("asset rejected"))]);
+    assert.equal((await send('/api/checkout-config')).status,200);
+  } finally { gate.resolve(); }
+  for(const result of await Promise.all(burst)) assert.equal(result.status,200);
+});

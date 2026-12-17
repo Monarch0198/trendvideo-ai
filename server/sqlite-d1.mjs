@@ -20,7 +20,11 @@ export function openPrototypeDB(temporaryDirectory) {
       closeSync(openSync(filename, 'wx', 0o600));
     }
   }
-  const sqlite = new DatabaseSync(filename);
+  return adaptSQLite(new DatabaseSync(filename));
+}
+
+// The caller owns initialization, path validation and durability policy.
+export function adaptSQLite(sqlite) {
   sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
   const owned = new WeakMap();
   let closed = false;
@@ -60,7 +64,7 @@ export function openPrototypeDB(temporaryDirectory) {
       sqlite.exec('COMMIT');
       return value;
     } catch (error) {
-      sqlite.exec('ROLLBACK');
+      if (sqlite.isTransaction) sqlite.exec('ROLLBACK');
       throw error;
     }
   }

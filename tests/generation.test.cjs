@@ -1705,3 +1705,52 @@ test('support: mail redirect is rejected without following or retrying', async (
   assert.equal((await supportRequest(mf,1)).status,502);
   assert.deepEqual(types(),['support']);
 });
+
+test('trigger accounting differs by runtime but RETURNING identifies only the claimed row', async () => {
+  await db.exec('CREATE TABLE changed(id INTEGER PRIMARY KEY); CREATE TABLE audit_log(id INTEGER)');
+  await db.prepare('CREATE TRIGGER audit_change AFTER INSERT ON changed BEGIN INSERT INTO audit_log VALUES(NEW.id); END').run();
+  const result = await db.prepare('INSERT INTO changed VALUES(1) RETURNING id').all();
+  assert.equal(result.meta.changes, sqliteRuntime ? 1 : 2);
+  assert.deepEqual(result.results,[{id:1}]);
+  const audit = await db.prepare('SELECT id FROM audit_log').all();
+  assert.equal(audit.meta.changes,0);
+  assert.deepEqual(audit.results,[{id:1}]);
+});
+
+test('Robokassa rejects duplicate fields and malformed content without recording payment', async () => {
+  await db.exec("UPDATE orders SET status='created'");
+  const sig = createHash('md5').update('29.00:123456789:local-result').digest('hex');
+  for (const field of ['OutSum','InvId','SignatureValue',null]) {
+    const body = new URLSearchParams({OutSum:'29.00',InvId:'123456789',SignatureValue:sig});
+    if (field) body.append(field,'other');
+    const res = await mf.dispatchFetch(site+'/api/robokassa-result',{
+      method:'POST',body:body.toString(),headers:{'Content-Type':field?'application/x-www-form-urlencoded':'application/json'}
+    });
+    assert.equal(res.status,400);
+  }
+  assert.equal((await row()).status,'created');
+  assert.equal(await db.prepare('SELECT count(*) n FROM payment_events').first('n'),0);
+});
+
+test('cookie photo recovery requires exact JSON media type and a same-origin request', async () => {
+  const {id,cookie} = await checkout();
+  for (const extra of [{'Content-Type':'application/json-patch+json',Origin:site},{'Content-Type':'application/json'}]) {
+    const res = await mf.dispatchFetch(site+'/api/order-photo-key',{
+      method:'POST',headers:{Cookie:cookie,...extra},body:JSON.stringify({orderId:id})
+    });
+    assert.equal(res.status,403);
+  }
+});
+
+test('checkout: a rejected duplicate cannot persist a different email outside the order transaction', async () => {
+  await withBudget(async ({ database, invoice, poll }) => {
+    await poll('100.0000');
+    const checkoutId = crypto.randomUUID();
+    assert.equal((await invoice({checkoutId})).status,200);
+    assert.equal((await invoice({checkoutId,email:'rejected@example.invalid'})).status,409);
+    assert.equal(await database.prepare("SELECT count(*) n FROM users WHERE email='rejected@example.invalid'").first('n'),0);
+    for (const table of ['orders','order_access_tokens','order_consents','mixmedia_holds']) {
+      assert.equal(await database.prepare('SELECT count(*) n FROM '+table).first('n'),1);
+    }
+  });
+});

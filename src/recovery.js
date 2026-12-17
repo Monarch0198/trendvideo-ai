@@ -23,7 +23,7 @@ export function credential(request, id, supplied) {
   const origin = request.headers.get("Origin");
   if (!validId(id) || (origin && origin !== new URL(request.url).origin)) return;
   if (request.method !== "GET" && (!origin ||
-      !/^application\/json\b/i.test(request.headers.get("Content-Type") || ""))) return;
+      !/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") || ""))) return;
   const prefix = cookieName(id) + "=";
   return request.headers.get("Cookie")?.split(/;\s*/)
     .find(pair => pair.startsWith(prefix))?.slice(prefix.length);

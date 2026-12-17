@@ -1,3 +1,5 @@
+> **Актуальный этап PR №14** — [закрытый стенд Node 24, Docker, миграции и восстановление](amvera-stage.md). Ниже сохранены исходные условия и результаты предыдущего этапа. Стенд и диагностика диска — отдельные сборки.
+
 # Local HTTP integration: stage 2 (not deployable)
 
 This branch now has the static asset binding, non-overlapping scheduler and loopback-only synthetic HTTP harness. The Worker and all seven migrations are unchanged. The new runtime requires an explicitly supplied fake provider, an explicitly supplied initializer, and an isolated memory or temporary fixture database. It cannot be used to serve public traffic. No secrets from process.env are read; no real outbound provider request is made by the test harness.

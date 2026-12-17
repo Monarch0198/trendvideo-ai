@@ -42,7 +42,7 @@ def check(browser, base):
     p = ctx.new_page()
     p.set_default_timeout(30000)
     p.goto(base)
-    p.wait_for_function('!!navigator.serviceWorker.controller')
+    p.wait_for_function("navigator.serviceWorker.controller?.state === 'activated'")
     p.evaluate("""async () => {
         const old = await caches.open('trendvideo-v8');
         await old.put('/order.html?id=fixture',new Response('stale'));
@@ -54,12 +54,15 @@ def check(browser, base):
     }""")
     Handler.legacy = False
     p.evaluate('async () => {await (await navigator.serviceWorker.ready).update()}')
-    p.wait_for_function("""async () => window.upgraded && (await caches.has('trendvideo-v9')) &&
+    # A Promise object can satisfy a truthiness poll before activation.
+    # First wait for synchronous state, then await and assert actual cache data.
+    p.wait_for_function("window.upgraded && navigator.serviceWorker.controller?.state === 'activated'")
+    assert p.evaluate("""async () => window.upgraded && (await caches.has('trendvideo-v9')) &&
         !(await caches.has('trendvideo-v8'))""")
     assert p.evaluate("caches.has('other-app')")
     print('PASS upgrade and cleanup')
     # No extra warm reload should be necessary to initialize the catalog.
-    p.wait_for_function("""async () => {
+    assert p.evaluate("""async () => {
         const c = await caches.open('trendvideo-v9');
         const shell = ['/','/design/theme.css','/design/artwork.js','/design/theme.js',
                        '/checkout.js','/order-store.js','/payment-flow.js'];
@@ -75,6 +78,7 @@ def check(browser, base):
     assert p.evaluate(probe, private) == [200]*len(private)
     keys = p.evaluate("""async () => (await (await caches.open('trendvideo-v9')).keys())
         .map(r=>r.url)""")
+    assert not p.evaluate("caches.has('trendvideo-v8')")
     assert not any(base.rstrip('/')+path in keys for path in private)
     assert base in keys and base+'checkout.js' in keys and base+'design/theme.css' in keys, keys
     print('PASS online exclusions')

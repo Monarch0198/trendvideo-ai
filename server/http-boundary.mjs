@@ -32,30 +32,50 @@ function headersFor(req) {
   const headers=new Headers();
   const excluded=new Set([...hop,...String(req.headers.connection||'').toLowerCase().split(',').map(s=>s.trim())]);
   for(const [name,value] of Object.entries(req.headers)) {
-    if(excluded.has(name)||name==='host'||name==='forwarded'||name.startsWith('x-forwarded-')||name.startsWith('cf-')||name==='x-real-ip'||name==='true-client-ip') continue;
+    if(excluded.has(name)||name==='host'||name==='x-tv-probe-key'||name==='forwarded'||name.startsWith('x-forwarded-')||name.startsWith('cf-')||name==='x-real-ip'||name==='true-client-ip') continue;
     if(value!==undefined) headers.set(name,Array.isArray(value)?value.join(', '):value);
   }
   return headers;
 }
-export function createHttpBoundary(handle,{origin,maxBytes=10_000_000,maxActive=4}={}) {
+// Two 5,000,000-character ASCII data URLs plus a UTF-8 JSON envelope.
+const photoLimit = 10_000_000 + 65_536;
+function bodyLimit(path) {
+  if (path === '/api/validate-generation' || path === '/api/start-generation') return photoLimit;
+  if (path === '/api/operator-telegram') return 32_768;
+  return 65_536;
+}
+export function createHttpBoundary(handle,{origin,maxBytes=photoLimit,maxActive=4,authorize}={}) {
   const base=new URL(origin);
   if(base.protocol!=='https:'||base.origin!==origin||base.username||base.password) throw Error('A fixed HTTPS origin is required');
-  if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>10_000_000||!Number.isSafeInteger(maxActive)||maxActive<1||maxActive>32) throw Error('Invalid transport limits');
-  let active=0;
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>photoLimit||!Number.isSafeInteger(maxActive)||maxActive<1||maxActive>32) throw Error('Invalid transport limits');
+  let active=0, assetReads=0;
   const server=createServer({maxHeaderSize:32768},async(req,res)=>{
-    if(active>=maxActive) { req.pause(); fail(res,503); return; }
-    active++;
+    let acquired=false, asset=false;
     try {
       if(req.headersDistinct.host?.length!==1||req.headers.host!==base.host) throw invalid(421);
       if(!['GET','HEAD','POST','OPTIONS'].includes(req.method)) throw invalid(405);
       if(!req.url?.startsWith('/')||req.url.startsWith('//')||/[\\\x00-\x20\x7f]/.test(req.url)) throw invalid(400);
       const target=new URL(req.url,base);
       if(target.origin!==base.origin) throw invalid(400);
-      for(const field of ['origin','authorization','content-type','content-length']) if((req.headersDistinct[field]?.length||0)>1) throw invalid(400);
+      // A Connection option must never silently discard an explicit credential
+      // and cause the Worker to fall back to a cookie.
+      const options = new Set((req.headers.connection || '').toLowerCase().split(',').map(s=>s.trim()));
+      for (const field of ['origin','authorization','content-type','content-length','cookie',
+        'x-signature','x-timestamp','x-telegram-bot-api-secret-token','x-tv-probe-key']) {
+        if (options.has(field) || req.headersDistinct[field]?.length > 1) throw invalid(400);
+      }
       const suppliedOrigin=req.headers.origin;
       if(suppliedOrigin!==undefined&&suppliedOrigin!==origin) throw invalid(403);
       if(req.headers['content-encoding']&&req.headers['content-encoding']!=='identity') throw invalid(415);
-      const body=await readBody(req,req.method==='POST'?maxBytes:0);
+      if (authorize && !authorize(req, target)) throw invalid(403);
+      // A browser fetches several scripts and covers at once. Isolate that
+      // burst from the lower concurrency cap for API calls and large uploads.
+      asset = (req.method==='GET'||req.method==='HEAD') &&
+        target.pathname!=='/api' && !target.pathname.startsWith('/api/');
+      if (asset ? assetReads>=16 : active>=maxActive) { req.pause(); fail(res,503); return; }
+      if (asset) assetReads++; else active++;
+      acquired=true;
+      const body=await readBody(req,req.method==='POST'?Math.min(maxBytes,bodyLimit(target.pathname)):0);
       const request=new Request(target,{method:req.method,headers:headersFor(req),...(req.method==='POST'?{body}: {})});
       // Do not bind the Worker to the client socket's abort: its durable job
       // claim and provider linkage must complete even if the customer leaves.
@@ -65,7 +85,7 @@ export function createHttpBoundary(handle,{origin,maxBytes=10_000_000,maxActive=
       for(const [name,value] of response.headers) if(name!=='set-cookie'&&!excluded.has(name)) res.setHeader(name,value);
       const cookies=response.headers.getSetCookie();
       if(cookies.length) res.setHeader('Set-Cookie',cookies);
-      if(target.pathname==='/api'||target.pathname.startsWith('/api/')||target.pathname==='/order'||target.pathname==='/order.html'||response.status>=400||cookies.length) {
+      if(authorize||target.pathname==='/api'||target.pathname.startsWith('/api/')||target.pathname==='/order'||target.pathname==='/order.html'||response.status>=400||cookies.length) {
         res.setHeader('Cache-Control','no-store'); res.setHeader('Referrer-Policy','no-referrer');
       }
       res.setHeader('X-Content-Type-Options','nosniff');
@@ -73,9 +93,15 @@ export function createHttpBoundary(handle,{origin,maxBytes=10_000_000,maxActive=
       if(!response.body||req.method==='HEAD') { await response.body?.cancel(); res.end(); }
       else await pipeline(Readable.fromWeb(response.body),res);
     } catch(e) { fail(res,[400,403,405,413,415,421].includes(e.status)?e.status:500); }
-    finally { active--; }
+    finally {
+      if (acquired) {
+        if (asset) assetReads--; else active--;
+      }
+    }
   });
   server.requestTimeout=30000; server.headersTimeout=10000;
   server.keepAliveTimeout=5000;
+  server.maxConnections=128;
+  server.setTimeout(120_000);
   return server;
 }
