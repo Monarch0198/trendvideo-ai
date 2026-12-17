@@ -540,7 +540,13 @@ test('recovery: paid fixture resumes with original prompt and two photos, video 
   assert.equal((await request('order-photo-key', { orderId: id }, cookie)).status, 403);
   mock.status = () => Response.json({ taskId: 'local-task', state: 'success', videoUrl: 'https://example.invalid/video.mp4' });
   const poll = async () => (await request('generation-status', { orderId: id, preferSaved: true }, cookie)).json();
+  const source=(auth=cookie,origin=site)=>request('sound-source',{orderId:id},auth,origin);
+  assert.equal((await source()).status,403);
   assert.equal((await poll()).status, 'COMPLETED');
+  assert.equal((await source('')).status,403);
+  assert.equal((await source(cookie,'https://foreign.invalid')).status,403);
+  assert.equal((await (await source()).json()).videoUrl,'https://example.invalid/video.mp4');
+  assert.equal((await (await source()).json()).videoUrl,'https://example.invalid/video.mp4');
   mock.status = () => Response.error();
   assert.equal((await poll()).videoUrl, 'https://example.invalid/video.mp4');
   assert.equal((await request('generation-status', { orderId: id, preferSaved: true })).status, 400);
@@ -548,6 +554,7 @@ test('recovery: paid fixture resumes with original prompt and two photos, video 
   await db.prepare('UPDATE orders SET video_url_until=unixepoch()-1 WHERE id=?').bind(id).run();
   mock.status = () => Response.json({ taskId: 'local-task', state: 'success', videoUrl: 'https://example.invalid/updated.mp4' });
   assert.equal((await poll()).status, 'VIDEO_EXPIRED');
+  assert.equal((await source()).status,403);
   assert.equal((await (await launch([photo, photo])).json()).status, 'COMPLETED');
   assert.deepEqual(types(), ['upload', 'upload', 'create', 'status']);
 });

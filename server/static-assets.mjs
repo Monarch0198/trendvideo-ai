@@ -4,7 +4,7 @@ import { join, sep } from 'node:path';
 // Only the checked-in public site, never source, secrets, database or uploads.
 const names = new Set([
   'index.html','order.html','oferta.html','privacy.html','consent.html',
-  'checkout.js','payment-flow.js','order-store.js','sw.js','manifest.webmanifest',
+  'checkout.js','sound.js','sound-worker.js','scores.js','payment-flow.js','order-store.js','sw.js','manifest.webmanifest',
   'robots.txt','sitemap.xml','yandex_9ceec0e84174eb43.html',
   'design/theme.css','design/theme.js','design/artwork.js',
   'rumpel-reference(1).png','girl-reference(1).png',
@@ -22,6 +22,17 @@ export async function createStaticAssets(publicDirectory) {
     try { name = decodeURIComponent(url.pathname.slice(1)); } catch { return error(400); }
     if (name==='') name='index.html';
     if (['order','oferta','privacy','consent'].includes(name)) name += '.html';
+    // Two pinned runtime assets, never a general node_modules route.
+    if (name==='media/ffmpeg-core.js'||name==='media/ffmpeg-core.wasm') {
+      const file=new URL('../node_modules/@ffmpeg/core/dist/esm/'+name.slice(6),import.meta.url);
+      const h={'Content-Type':name.endsWith('.wasm')?'application/wasm':mime.js,
+        'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin','Cache-Control':'no-store'};
+      try {
+        const {openAsBlob}=await import('node:fs');
+        const blob=await openAsBlob(file);
+        return new Response(request.method==='HEAD'?null:blob,{headers:h});
+      } catch {return error(404);}
+    }
     const hashed = /^design\/art\/[a-z]+-[a-f0-9]{12}\.webp$/.test(name);
     if (!names.has(name) && !hashed) return error(404);
     try {

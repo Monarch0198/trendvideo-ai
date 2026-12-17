@@ -69,6 +69,25 @@
       if(asset==='royal'){b.classList.add('tv-royal');b.setAttribute('aria-label','Король и королева'+(price?', '+price:''));}
       b.addEventListener('click',()=>{scroll(create);});
     });
+    // This first card is a shortcut to the existing one-photo tariff.
+    const memory=el('button','tv-memory');
+    memory.type='button';
+    const album=el('span','tv-album');
+    album.setAttribute('aria-hidden','true');
+    const copy=el('span');
+    copy.append(el('b','','Оживи воспоминания'),
+      el('small','','Верни жизнь старым семейным фотографиям. Улыбка, лёгкое движение и тёплые воспоминания'),
+      el('span','tv-price',cost('animate')));
+    memory.append(album,copy);
+    memory.dataset.tvGroups=''; cards.push(memory); grid.prepend(memory);
+    memory.addEventListener('click',()=>{
+      if(document.getElementById('animatePhotoPanel').hidden) document.getElementById('animatePhotoBtn').click();
+      document.querySelector('#animationDropdownList [data-value="smile"]').click();
+      memory.setAttribute('aria-pressed','true');
+      scroll(modeSection);
+    });
+    for(const node of [...matches.flat(),...['animatePhotoBtn','customIdeaBtn','animationType'].map(id=>document.getElementById(id))])
+      node.addEventListener(node.id==='animationType'?'change':'click',()=>memory.setAttribute('aria-pressed','false'));
     const how=[...main.children].find(s=>s.tagName==='SECTION'&&s.querySelector('.label')?.textContent.includes('Как это работает'));
     if(how){how.classList.add('tv-how');main.append(how);}
     const orders=el('section','card');orders.id='tv-orders';orders.append(el('h2','','Мои видео'),el('p','note','Заказы, сохранённые в этом браузере. Для просмотра статуса и скачивания открой заказ.'));

@@ -1,3 +1,9 @@
+# TrendVideo AI — воспоминания и бесплатная музыка
+
+[Результаты регрессий](docs/sound-report.md) · [Редактор и каталог](docs/sound-catalog.md) · [Совместимость с Amvera](docs/amvera-review.md)
+
+Для этой ветки требуется npm ci --ignore-scripts. Движок обработки звука доступен через Node-сервер. Публичный запуск и реальные операции отключены.
+
 # TrendVideo AI — PostgreSQL
 
 Ветка `feat/postgresql-runtime` запускает закрытый сервер Node.js 24 с PostgreSQL. [Подключение, миграции, архив и перенос](docs/postgresql-runtime.md) · [Результаты испытаний и расчёт расходов Amvera](docs/postgresql-report.md). Внешние интеграции веб-процесса отключены.

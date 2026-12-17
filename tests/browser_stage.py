@@ -52,7 +52,7 @@ def check(browser, base, width, process):
     assert page.locator('#generate').is_disabled()
     assert page.evaluate('window.isSecureContext && !!window.TrendVideoArtwork')
     page.wait_for_function("navigator.serviceWorker.controller?.state === 'activated'")
-    assert page.evaluate("async()=> (await (await caches.open('trendvideo-v9')).keys()).length") == 0
+    assert page.evaluate("async()=> (await (await caches.open('trendvideo-v10')).keys()).length") == 0
     assert page.locator('#supportForm').count() == 1
     assert page.locator('.faq-section').is_visible()
     public = pathlib.Path(__file__).resolve().parents[1] / 'public'
@@ -72,7 +72,7 @@ def check(browser, base, width, process):
         response = page.goto(base+path, wait_until='networkidle')
         assert response.status == 200 and response.headers['cache-control'] == 'no-store'
         assert page.title() and page.locator('body').inner_text().strip()
-    assert page.evaluate("async()=> (await (await caches.open('trendvideo-v9')).keys()).length") == 0
+    assert page.evaluate("async()=> (await (await caches.open('trendvideo-v10')).keys()).length") == 0
     assert not errors, errors
     context.close()
     print('PASS HTTPS stage, no private cache, checkout closed', width)

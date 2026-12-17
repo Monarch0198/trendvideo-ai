@@ -189,6 +189,13 @@ def check(browser, width, height):
                 assert [o.get_attribute('value') for o in loc('#duration option').all()] == ['5','8','10','12']
                 prompts.add(submit(mode, 1, 12))
             assert len(prompts) == 17
+            loc('.tv-memory').click()
+            assert loc('#animationType').input_value() == 'smile'
+            assert loc('#animationDropdownLabel').inner_text() == 'Улыбка'
+            memory = submit('animate', 1)
+            assert 'family photograph' in memory and 'warm, slight smile' in memory
+            assert 'sound' not in orders[-1] and 'music' not in orders[-1]
+            print('PASS',width,'memories uses animate 19 RUB with preserved atmosphere',flush=True)
         else:
             loc('.tv-quick button').first.click()
             for field in ['customPhoto1', 'customPhoto2']:

@@ -916,6 +916,7 @@ footer {
 </select>
 </div>
 </div>
+<div id="soundSettings"></div>
 <div class="price-display">
   <p class="note" id="priceEstimate" aria-live="polite">
     Проверяем режим оплаты…
@@ -1753,6 +1754,8 @@ generate.addEventListener('click', async () => {
     prompt = [
       'Create a realistic image-to-video animation using the uploaded photograph as the exact visual reference.',
       animationPrompt,
+      document.querySelector('.tv-memory[aria-pressed=true]') && animationType==='smile'
+        ? 'Animate this family photograph gently. Keep every face, original colors, film grain, light and atmosphere unchanged. Subtle breathing and a warm, slight smile. Keep the camera still.' : '',
       'Preserve the person’s exact facial identity, age appearance, hairstyle, clothing and recognizable features. Natural human anatomy, smooth realistic motion, no face distortion, no extra limbs, no scene changes unless required by the selected action.',
       description
     ].filter(Boolean).join('\n\n');
@@ -1961,6 +1964,8 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 </script>
 <script src="./order-store.js"></script>
 <script src="./checkout.js"></script>
+<script src="./scores.js"></script>
+<script src="./sound.js"></script>
 <script src="./payment-flow.js"></script>
 <section class="faq-section" style="max-width:900px;margin:50px auto;padding:24px;color:inherit;">
   <h2>Как создать AI-видео из фотографии?</h2>
