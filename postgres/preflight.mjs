@@ -1,25 +1,20 @@
+import {validEndpoint,resolvePrivate} from './endpoint.mjs';
 import { lookup } from 'node:dns/promises';
-import { connect as tcpConnect, isIPv4 } from 'node:net';
+import { connect as tcpConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 
 // Probe only the PostgreSQL SSLRequest and TLS handshake. No StartupMessage,
 // username, password, SQL, database contents, or fallback to plaintext.
-const privateIPv4 = ip => isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 const result = (code, extra = {}) => ({ ok: code === 'TLS_VERIFIED', code, ...extra });
 
 export async function probeTLS(env, { resolve = lookup, dial = tcpConnect, timeout = 10000 } = {}) {
   const name = env.TV_PG_HOST, ca = env.TV_PG_CA;
-  if (!/^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/.test(name || '') || isIPv4(name) ||
-      typeof ca !== 'string' || !ca.includes('-----BEGIN CERTIFICATE-----')) return result('CONFIG_REQUIRED');
-  let records;
-  let dnsTimer;
-  try {
-    records = await Promise.race([resolve(name, { all: true, family: 4 }),
-      new Promise((_, reject) => { dnsTimer = setTimeout(() => reject(Error('DNS timeout')), timeout); })]);
-  } catch { return result('DNS_FAILED'); }
-  finally { clearTimeout(dnsTimer); }
-  if (!records?.length || !records.every(r => privateIPv4(r.address))) return result('PRIVATE_DNS_REQUIRED');
+  if (!validEndpoint(name,ca)) return result('CONFIG_REQUIRED');
+  let host;
+  try {host=await resolvePrivate(name,resolve,timeout);}
+  catch {return result('DNS_FAILED');}
+  if (!host) return result('PRIVATE_DNS_REQUIRED');
   // Match managedConfig: connect to the first pinned private address, verify DNS name.
   return new Promise(resolveResult => {
     let raw, secure, phase = 'TCP', done = false;
@@ -33,7 +28,7 @@ export async function probeTLS(env, { resolve = lookup, dial = tcpConnect, timeo
     };
     const timer = setTimeout(() => finish(result('TIMEOUT', { phase })), timeout);
     try {
-      raw = dial({ host: records[0].address, port: 5432 });
+      raw = dial({ host, port: 5432 });
       raw.on('error', () => finish(result('CONNECTION_FAILED', { phase })));
       raw.on('close', () => finish(result('CONNECTION_CLOSED', { phase })));
       raw.once('connect', () => {

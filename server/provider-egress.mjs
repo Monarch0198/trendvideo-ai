@@ -9,7 +9,7 @@ function classify(url, method, telegramToken) {
     if (method === 'GET' && url.pathname === '/api/v1/user/balance' && !url.search) return 'mixmedia-read';
     if (method === 'GET' && url.pathname === '/api/v1/jobs/recordInfo') {
       const entries = [...url.searchParams];
-      if (entries.length === 1 && entries[0][0] === 'taskId' && entries[0][1].length > 0) return 'mixmedia-read';
+      if (entries.length === 1 && entries[0][0] === 'taskId' && entries[0][1].length > 0 && entries[0][1].length <= 512 && !/[\x00-\x1f\x7f]/.test(entries[0][1])) return 'mixmedia-read';
     }
     if (method === 'POST' && !url.search) {
       if (url.pathname === '/api/v1/files/upload') return 'mixmedia-upload';
@@ -36,11 +36,15 @@ export function createProviderFetch({ enabled = [], telegramToken, transport = g
     try { url = new URL(input); } catch { throw Error('Provider request denied'); }
     const method = String(init.method ?? 'GET').toUpperCase();
     const capability = classify(url, method, telegramToken);
-    if (!capability || !allowed.has(capability)) throw Error('Provider request denied');
+    if (url.href !== input || input.includes('#') || input.endsWith('?') || !capability || !allowed.has(capability)) throw Error('Provider request denied');
     // Only pass the options used by existing calls. No proxy/dispatcher overrides or automatic redirects.
-    const headers = new Headers(init.headers);
-    for (const header of ['host', 'cookie', 'proxy-authorization', 'connection', 'transfer-encoding', 'content-length']) {
-      if (headers.has(header)) throw Error('Provider request denied');
+    const permitted = new Set(['content-type']);
+    if (capability !== 'telegram-send') permitted.add('authorization');
+    if (capability === 'mixmedia-create') permitted.add('idempotency-key');
+    let headers;
+    try {headers=new Headers(init.headers);} catch {throw Error('Provider request denied');}
+    for (const header of headers.keys()) {
+      if (!permitted.has(header)) throw Error('Provider request denied');
     }
     const limit = capability.startsWith('mixmedia-') ? 30000 : capability === 'support-mail' ? 10000 : 5000;
     const deadline = AbortSignal.timeout(limit);
@@ -54,6 +58,27 @@ export function createProviderFetch({ enabled = [], telegramToken, transport = g
       try { await response.body?.cancel(); } catch { /* Do not expose provider details. */ }
       throw Error('Provider redirect denied');
     }
-    return response;
+    // Retain Retry-After even when the error payload is large. Never expose
+    // raw response errors or let the caller buffer unbounded provider JSON.
+    const options={status:response.status,headers:response.headers};
+    if (!response.ok || !response.body) {
+      response.body?.cancel().catch(()=>{});
+      return new Response(null,options);
+    }
+    const reader=response.body.getReader(), chunks=[];
+    let size=0;
+    try {
+      for (;;) {
+        const {done,value}=await reader.read();
+        if (done) break;
+        size+=value.byteLength;
+        if(size>1024*1024) throw Error();
+        chunks.push(value);
+      }
+      return new Response(Buffer.concat(chunks,size),options);
+    } catch {
+      reader.cancel().catch(()=>{});
+      throw Error('Invalid provider response');
+    }
   };
 }

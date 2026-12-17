@@ -66,3 +66,17 @@ test('invalid capability or Telegram configuration fails at startup; enabled set
   enabled.push('mixmedia-create'); await assert.rejects(fetch(create, { method: 'POST' }));
   assert.equal(calls.length, 0);
 });
+test('canonical paths, capability-specific headers and bounded replies',async()=>{
+  const {calls,fetch}=harness(['mixmedia-read']);
+  for (const input of [balance+'?',balance+'#',balance.replace('/balance','/x/../balance'),read+'%00'])
+    await assert.rejects(fetch(input));
+  for (const h of ['X-HTTP-Method-Override','Forwarded','Idempotency-Key'])
+    await assert.rejects(fetch(balance,{headers:{[h]:'a'}}));
+  assert.equal(calls.length,0);
+  const send=response=>createProviderFetch({enabled:['mixmedia-read'],transport:async()=>response})(balance);
+  await assert.rejects(send(new Response('x'.repeat(1048577))),/Invalid provider response/);
+  const slow=await send(new Response('sensitive',{status:429,headers:{'retry-after':'90'}}));
+  assert.equal(slow.headers.get('retry-after'),'90');
+  assert.equal(await slow.text(),'');
+  assert.deepEqual(await (await send(Response.json({code:200}))).json(),{code:200});
+});

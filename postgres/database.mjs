@@ -1,23 +1,20 @@
 import pg from 'pg';
 import { lookup } from 'node:dns/promises';
-import { isIPv4 } from 'node:net';
+import { validEndpoint,resolvePrivate } from './endpoint.mjs';
+export { privateAddress } from './endpoint.mjs';
 import { epochSeconds } from '../src/sql-time.mjs';
-
-export function privateAddress(ip) {
-  return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
-}
 
 // Pin the resolved address and verify the original DNS name against the
 // operator-supplied CA. No connection string overrides or public fallback.
 export async function managedConfig(env=process.env,resolve=lookup) {
   const {TV_PG_HOST:name, TV_PG_DATABASE:database, TV_PG_USER:user,
     TV_PG_PASSWORD:password, TV_PG_CA:ca}=env;
-  if (!/^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/.test(name||'') || isIPv4(name) ||
-      ![database,user].every(v=>/^[a-zA-Z][a-zA-Z0-9_]{0,62}$/.test(v||'')) ||
-      !password || !ca?.includes('-----BEGIN CERTIFICATE-----')) throw Error('Invalid internal database configuration');
-  const records=await resolve(name,{all:true,family:4});
-  if (!records.length || !records.every(r=>privateAddress(r.address))) throw Error('Private database required');
-  return {host:records[0].address,port:5432,database,user,password,
+  if (!validEndpoint(name,ca) ||
+      ![database,user].every(v=>typeof v==='string' && /^[a-zA-Z][a-zA-Z0-9_]{0,62}$/.test(v)) ||
+      typeof password!=='string' || !password) throw Error('Invalid internal database configuration');
+  const host=await resolvePrivate(name,resolve);
+  if (!host) throw Error('Private database required');
+  return {host,port:5432,database,user,password,
     ssl:{ca,servername:name,rejectUnauthorized:true,minVersion:'TLSv1.2'}};
 }
 

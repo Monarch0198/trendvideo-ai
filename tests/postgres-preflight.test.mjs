@@ -85,3 +85,14 @@ test('TLS verifies the trusted name and rejects a different hostname', async () 
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+test('the credentialed client and probe share the same DNS checks',async()=>{
+  const {managedConfig}=await import('../postgres/database.mjs');
+  const valid={...env,TV_PG_USER:'web',TV_PG_DATABASE:'db',TV_PG_PASSWORD:'fake'};
+  for(const name of ['db..internal','db.-internal','172.16.0.1','a'.repeat(64),undefined]) {
+    const invalid={...valid,TV_PG_HOST:name};
+    assert.equal((await probeTLS(invalid,{resolve,dial:forbidden})).code,'CONFIG_REQUIRED');
+    await assert.rejects(managedConfig(invalid,resolve));
+  }
+  for(const key of ['TV_PG_DATABASE','TV_PG_USER'])
+    await assert.rejects(managedConfig({...valid,[key]:undefined},resolve));
+});
