@@ -31,9 +31,10 @@ export async function startStage({root,origin,key,until,diagnostics=false,port=8
   if (!/^[a-f0-9]{64}$/.test(key || '')) throw Error('Stage access key required');
   const login = until === undefined ? null : deviceLogin({root,key,origin,until});
   const expected = Buffer.from(key);
+  const isLogin = path => path==='/stage/login' || path==='/stage/login/';
   function authorize(req,target) {
     if (req.method === 'GET' && target.pathname === '/api/health') return true;
-    if (login && (target.pathname==='/stage/login' || login.authorized(req.headers.cookie))) return true;
+    if (login && (isLogin(target.pathname) || login.authorized(req.headers.cookie))) return true;
     const value = req.headers['x-tv-probe-key'];
     return /^[a-f0-9]{64}$/.test(value || '') && timingSafeEqual(expected,Buffer.from(value));
   }
@@ -42,7 +43,12 @@ export async function startStage({root,origin,key,until,diagnostics=false,port=8
   let closing, env;
   const server = createHttpBoundary(request => {
     if (closing) return new Response(null,{status:503});
-    if (login && new URL(request.url).pathname==='/stage/login') return tasks.track(login.login(request));
+    if (login && isLogin(new URL(request.url).pathname)) {
+      return tasks.track(login.login(request).then(response=>{
+        if (diagnostics) console.log('TV_LOGIN',response.status);
+        return response;
+      }));
+    }
     return tasks.track(worker.fetch(request,env,tasks));
   },{origin,authorize});
   const scheduler = createScheduler(async event => {

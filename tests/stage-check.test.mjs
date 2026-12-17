@@ -34,6 +34,13 @@ test('device approval binds origin, time and private cookie, not a public code o
   const id=(await first.text()).match(/id="device">([a-f0-9]{24})</)[1];
   assert.equal(login.authorized(cookie),false);
   assert.equal((await get(cookie,'?id='+id)).status,403);
+  for (const suffix of ['/','?utm_source=chatgpt.com','/?utm_source=shared&utm_medium=link']) {
+    const redirect=await get(cookie,suffix);
+    assert.equal(redirect.status,303);
+    assert.equal(redirect.headers.get('Location'),'/stage/login');
+    assert.equal(redirect.headers.get('Set-Cookie'),null);
+    assert.equal(login.authorized(cookie),false);
+  }
   const approve=host=>writeFileSync(join(root,'stage-approval.txt'),
     createHmac('sha256',key).update(host+'\napprove:'+until+':'+id).digest('hex'));
   approve('https://other.invalid');

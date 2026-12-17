@@ -30,10 +30,17 @@ export function deviceLogin({root,key,origin,until,now=Date.now}) {
   return {
     authorized(raw) { return !!approved && device(raw)===approved; },
     async login(request) {
-      if (request.method!=='GET'||new URL(request.url).search||now()>=until)
-        return new Response(null,{status:403,headers});
+      if (request.method!=='GET'||now()>=until)
+        return new Response('Доступ запрещён. Проверьте адрес и время действия входа.',{status:403,headers});
       if (now()>=reset) { reset=now()+60000; attempts=0; }
       if (++attempts>30) return new Response(null,{status:429,headers});
+      const url=new URL(request.url);
+      // A shared link may carry tracking metadata. Never use URL inputs
+      // for authentication or echo them into the page or redirect target.
+      if (url.search && ![...url.searchParams.keys()].every(k=>/^utm_(source|medium|campaign|content|term)$/.test(k)))
+        return new Response('Доступ запрещён. Проверьте адрес и время действия входа.',{status:403,headers});
+      if (url.search || url.pathname==='/stage/login/')
+        return new Response(null,{status:303,headers:{...headers,Location:'/stage/login'}});
       let id=device(request.headers.get('cookie')||'');
       const responseHeaders=new Headers(headers);
       if (!id) {

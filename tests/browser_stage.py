@@ -25,6 +25,11 @@ def check(browser, base, width, process):
                                   is_mobile=width==390, has_touch=width==390)
     page = context.new_page()
     assert page.goto(base).status == 403
+    for suffix in ('/', '?utm_source=chatgpt.com', '/?utm_medium=share'):
+        response = page.goto(base+'/stage/login'+suffix)
+        assert response.status == 200 and page.url == base+'/stage/login'
+        assert response.request.redirected_from.response().status == 303
+    assert page.goto(base+'/stage/login?token=forbidden').status == 403
     assert page.goto(base+'/stage/login').status == 200
     cookie = context.cookies()[0]
     assert cookie['secure'] and cookie['httpOnly'] and cookie['sameSite']=='Strict'
