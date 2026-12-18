@@ -14,7 +14,9 @@ die() { echo 'PostgreSQL prerequisites or bootstrap failed' >&2; exit 1; }
 # CI runs on an isolated loopback socket with a disposable directory.
 if [[ ${1:-} == --test-local ]]; then
   root=${2:?}
-  [[ $root == /* && -f $root/.synthetic && $root != /data ]] || die
+  [[ $root == /* && -f $root/.synthetic && ! -L $root/.synthetic && $base != /opt/tv ]] || die
+  [[ $(realpath -e "$root") == "$root" && $root != /data && $root != /data/* ]] || die
+  case $(stat -f -c %T "$root") in tmpfs|overlayfs|ext2/ext3|xfs|btrfs) ;; *) die ;; esac
   address=127.0.0.1
   port=57141
 else
@@ -23,8 +25,18 @@ else
   case $(stat -f -c %T /data) in ext2/ext3|xfs|btrfs) ;; *) die ;; esac
 fi
 [[ -d $root && -w $root && ! -L $root ]] || die
+# Local advisory interlock across bootstrap and exec. Never remove a lock file
+# or infer that a PID in a different container is stale. Not node fencing.
+exec 9<"$root"
+flock -n -E 73 9 || { echo 'Storage lock unavailable' >&2; exit 73; }
 export PGDATA="$root/cluster"
-[[ ! -L $PGDATA ]] || die
+[[ ! -L $PGDATA && ! -L $root/.tv-initialized ]] || die
+check_directory() {
+  [[ -d $PGDATA && -O $PGDATA && $(stat -c %a "$PGDATA") == 700 ]] || die
+  [[ $(stat -c %d "$PGDATA") == "$(stat -c %d "$root")" ]] || die
+  if mountpoint -q "$PGDATA"; then die; fi
+}
+if [[ -e $PGDATA ]]; then check_directory; fi
 tmp=$(mktemp -d)
 if [[ $address == 127.0.0.1 ]]; then
   sed 's@10.0.0.0/8@127.0.0.1/32@' "$hba" > "$tmp/test.conf"
@@ -40,6 +52,7 @@ if [[ ! -e $PGDATA ]]; then
   done
   [[ $TV_OWNER_PASS != "$TV_RUNTIME_PASS" && $TV_OWNER_PASS != "$TV_BACKUP_PASS" && $TV_RUNTIME_PASS != "$TV_BACKUP_PASS" ]] || die
   mkdir "$PGDATA"
+  check_directory
   initdb -D "$PGDATA" -U postgres -E UTF8 --locale=C --data-checksums --auth-local=peer --auth-host=scram-sha-256 >/dev/null
   # Temporary Unix socket inside a 0700 directory only. No TCP during bootstrap.
   printf 'local all postgres trust\n' > "$tmp/bootstrap.conf"
@@ -65,6 +78,7 @@ unset TV_OWNER_PASS TV_RUNTIME_PASS TV_BACKUP_PASS TV_DB_BOOTSTRAP
 export LC_ALL=C
 [[ $(cat "$PGDATA/PG_VERSION") == 17 && -s $root/.tv-initialized ]] || die
 [[ $(pg_controldata "$PGDATA" | awk '/system identifier/{print $NF}') == "$(cat "$root/.tv-initialized")" ]] || die
+check_directory
 exec postgres -D "$PGDATA" -c "config_file=$base/postgres.conf" -c "hba_file=$hba" \
   -c "listen_addresses=$address" -p "$port" -k "$tmp" \
   -c "ssl_cert_file=$tmp/server.crt" -c "ssl_key_file=$tmp/server.key"

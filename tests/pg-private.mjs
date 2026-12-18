@@ -48,10 +48,30 @@ try {
     await Promise.all(Array.from({length:128},(_,i)=>runtime.query('INSERT INTO users(id) VALUES ($1)',['fixture-'+i])));
     console.log('128 commits ms',Math.round(performance.now()-t));
     const key=randomBytes(32).toString('hex'), file=join(root,'backup.pgbak');
-    await backup(reader,file,key);
+    // A real, separately committed transaction after the snapshot is fixed,
+    // before the users cursor opens. The restored archive must exclude it.
+    let inserted=false;
+    const concurrent={async connect(){
+      const client=await reader.connect();
+      return {
+        async query(sql,...values){
+          if(sql==='DECLARE tv_rows NO SCROLL CURSOR FOR SELECT * FROM users'){
+            await runtime.query("INSERT INTO users(id) VALUES ('late-commit')");
+            inserted=true;
+          }
+          return client.query(sql,...values);
+        },
+        release:discard=>client.release(discard)
+      };
+    }};
+    await backup(concurrent,file,key);
+    assert.ok(inserted);
+    assert.equal((await reader.query('SELECT count(*) n FROM users')).rows[0].n,129);
     await owner.query('DELETE FROM users');
     await assert.rejects(restore(owner,file,'0'.repeat(64)));
     assert.equal((await restore(owner,file,key)).users,128);
+    assert.equal((await reader.query("SELECT id FROM users WHERE id='late-commit'")).rowCount,0);
+    console.log('PASS concurrent commit excluded from snapshot');
     console.log('PASS private TLS, SCRAM, grants, concurrent writes, encrypted restore',
       (await owner.query('SELECT version,cipher,pg_database_size(current_database()) AS bytes FROM pg_stat_ssl WHERE pid=pg_backend_pid()')).rows[0]);
   }

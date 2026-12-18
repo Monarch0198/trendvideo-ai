@@ -36,10 +36,38 @@ start() {
   done
   return 1
 }
+# Simulate a launch already in progress, before initdb creates any file.
+(
+  exec 8<"$tmp/data"
+  flock -n 8
+  rc=0
+  timeout 6 ops/pg/start.sh --test-local "$tmp/data" 8<&- >"$tmp/pre-init" 2>&1 || rc=$?
+  [[ $rc == 73 && ! -e $tmp/data/cluster ]]
+)
+echo 'PASS competing bootstrap refused before initdb'
 start
+[[ $(stat -c %a "$tmp/data/cluster") == 700 ]]
+[[ $(stat -c %u "$tmp/data/cluster") == "$EUID" ]]
+duplicate() {
+  local rc=0
+  timeout 6 ops/pg/start.sh --test-local "$tmp/data" >"$tmp/duplicate" 2>&1 || rc=$?
+  [[ $rc == 73 ]] && grep -qx 'Storage lock unavailable' "$tmp/duplicate" || return 1
+  [[ $(head -1 "$tmp/data/cluster/postmaster.pid") == "$pid" ]]
+  kill -0 "$pid"
+  echo 'PASS competing launcher refused by lock'
+}
+duplicate
 node tests/pg-private.mjs "$tmp"
 stop immediate
+# Only change the mode of the disposable local cluster while stopped.
+chmod 0755 "$tmp/data/cluster"
+rc=0
+timeout 6 ops/pg/start.sh --test-local "$tmp/data" >"$tmp/permissions" 2>&1 || rc=$?
+[[ $rc == 1 ]] && grep -q 'prerequisites' "$tmp/permissions" || exit 1
+chmod 0700 "$tmp/data/cluster"
+echo 'PASS insecure mode rejected'
 unset TV_DB_BOOTSTRAP TV_OWNER_PASS TV_BACKUP_PASS
 start
+duplicate
 node tests/pg-private.mjs "$tmp" restart
 grep -q 'redo starts at' "$tmp/log"
