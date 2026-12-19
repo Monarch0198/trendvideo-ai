@@ -1,0 +1,11 @@
+TrendVideo AI — third-party notices for the private evaluation build
+@ffmpeg/core 0.12.10, single-thread ESM, unmodified (HTTP compression only).
+FFmpeg copyright (c) the FFmpeg developers and respective contributors.
+Includes GPL components. GNU GPL version 2 or later, WITHOUT ANY WARRANTY.
+License text: /media/GPL-2.txt
+Project: https://github.com/ffmpegwasm/ffmpeg.wasm
+Build reference: https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v12.15
+FFmpeg upstream: https://github.com/FFmpeg/FFmpeg/tree/n5.1.4
+These upstream references are NOT a complete corresponding source offer.
+Private review only. Public release pending verification of corresponding
+source, notices for bundled codecs and the distribution boundary.

@@ -21,3 +21,5 @@ server/*.test.mjs
 **/*.sql.gz
 # The native CLI prototype is an offline benchmark only.
 server/audio-mux.mjs
+
+!postgres/grants.sql

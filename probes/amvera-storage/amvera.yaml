@@ -1,0 +1,11 @@
+meta:
+  environment: docker
+  toolchain:
+    name: docker
+    version: "20"
+build:
+  dockerfile: Dockerfile
+run:
+  persistenceMount: /data
+  singleton: true
+serviceType: compute

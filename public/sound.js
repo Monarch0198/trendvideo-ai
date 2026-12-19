@@ -159,7 +159,7 @@
         const sound=await track?.arrayBuffer();
         controller.signal.throwIfAborted();
         if(!core){
-          const asset=await fetch('/media/ffmpeg-core.wasm',{...common,
+          const asset=await fetch('/media/ffmpeg-core.wasm',{...common,cache:'default',
             integrity:'sha256-n1eUelvVMNjwDFs/LLKjSS+qfl2CMxU0LWqGVtCmt7c='});
           if(!asset.ok) throw Error();
           core=await asset.blob();
