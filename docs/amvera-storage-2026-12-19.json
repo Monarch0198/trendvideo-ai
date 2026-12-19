@@ -1,0 +1,57 @@
+{
+  "source": "owner_summary_android",
+  "date": "2026-12-19",
+  "project": "tv-storage-probe",
+  "region": "msk1",
+  "plan": "Начальный Плюс",
+  "commit": "e00e0174859d332f4876c112230a9f85eb9088e4",
+  "probeZipSha256": "93a8a1b0dd73fc9649d4336f3cae74d8df2ad4f4e2e6d30f58ed2519e937ff11",
+  "timesAsReported": {
+    "inspect": "09:23:04",
+    "exercise": "15:34:14",
+    "seed": "15:42:27",
+    "verify": "15:44:21"
+  },
+  "mount": {
+    "sourcesAgree": ["mountinfo", "mounts", "mountstats"],
+    "filesystem": "nfs4",
+    "options": ["vers=4.2", "hard", "local_lock=none", "proto=tcp", "retrans=2", "timeo=600", "rsize=1048576", "wsize=1048576", "rw"]
+  },
+  "TV_VOLUME": {
+    "nfsMagic": true,
+    "uid": 999,
+    "postgresUser": true,
+    "writable": true,
+    "projectQuota": "unverified"
+  },
+  "TV_EXERCISE": {
+    "owned0700": true,
+    "owned0600": true,
+    "fileSyncRenameRead": true,
+    "directorySyncMicros": 10,
+    "archiveHardLinkNoReplace": true,
+    "localDirectoryLock": true
+  },
+  "events": ["TV_SEEDED", "TV_VERIFIED", "TV_DONE"],
+  "markerSurvivedContainerStopAndStart": true,
+  "shutdown": {
+    "frozen": true,
+    "runningReplicas": 0,
+    "autoscaling": false,
+    "activeBuilds": null
+  },
+  "billingRUB": {
+    "observedBalanceDeltaSpent": "0.07",
+    "settledCost": null,
+    "activeMinutes": null,
+    "regionalExcessPerGB720h": "15.84",
+    "publishedExcessPerGB720h": "35.00"
+  },
+  "remainingEvidence": {
+    "serverSyncExport": "unverified",
+    "durableAfterPowerLoss": "unverified",
+    "crossNodeFencing": "unverified",
+    "mountRootFlock": "unverified",
+    "amveraPrivateFileRestore": "unverified"
+  }
+}

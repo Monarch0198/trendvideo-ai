@@ -6,6 +6,8 @@
 
 # TrendVideo AI — PostgreSQL
 
+**Решение по хранилищу от 19.12.2026** · [Результаты владельца, условия испытания и смета](docs/amvera-storage-2026-12-19.md) · [Машиночитаемая запись](docs/amvera-storage-2026-12-19.json). На tv-storage-probe в Москва_1 проверены NFS 4.2 hard, права postgres и сохранность маркера при перезапуске. Проект заморожен. Запуск PostgreSQL на NFS остаётся заблокированным.
+
 Ветка `feat/postgresql-runtime` запускает закрытый сервер Node.js 24 с PostgreSQL. [Подключение, миграции, архив и перенос](docs/postgresql-runtime.md) · [Результаты испытаний и расчёт расходов Amvera](docs/postgresql-report.md). Внешние интеграции веб-процесса отключены.
 
 # TrendVideo AI — Cloudflare Worker
