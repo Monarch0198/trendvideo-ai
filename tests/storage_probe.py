@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'probes/amvera-storage'))
 import probe
@@ -26,6 +28,35 @@ def fixture(opts='hard,vers=4.1', target='/data'):
 
 
 class Storage(unittest.TestCase):
+    def test_android_bundle_includes_only_reviewed_sources(self):
+        source = Path(probe.__file__).parent
+        bundle = source.parents[1] / 'docs' / 'amvera-storage-android.zip'
+        with zipfile.ZipFile(bundle) as z:
+            self.assertCountEqual(z.namelist(), ['Dockerfile', 'amvera.yaml', 'probe.py'])
+            for name in z.namelist():
+                self.assertEqual(z.read(name), (source / name).read_bytes())
+
+    def test_filesystem_capacity_is_not_project_quota(self):
+        fs = SimpleNamespace(f_blocks=100, f_bavail=40, f_frsize=4096, f_bsize=512)
+        with patch.object(os, 'statvfs', return_value=fs), \
+                patch.object(probe.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name='postgres')):
+            info = probe.volume_info(Path('/'), 'inspect', True)
+        self.assertEqual(info['mode'], 'inspect')
+        self.assertIs(info['postgresUser'], True)
+        self.assertEqual(info['fsTotalBytes'], 409600)
+        self.assertEqual(info['fsAvailableBytes'], 163840)
+        self.assertEqual(info['projectQuota'], 'unverified')
+
+    def test_unavailable_counters_and_uid_do_not_expose_details(self):
+        with patch.object(os, 'statvfs', side_effect=OSError('private')), \
+                patch.object(probe.pwd, 'getpwuid', side_effect=KeyError('private')):
+            info = probe.volume_info(Path('/'), 'verify', False)
+        self.assertIsNone(info['postgresUser'])
+        self.assertNotIn('private', json.dumps(info))
+        self.assertNotIn('fsTotalBytes', info)
+        self.assertNotIn('fsAvailableBytes', info)
+        self.assertEqual(info['projectQuota'], 'unverified')
+
     def test_exact_mount_and_redaction(self):
         report = probe.inspect(fixture('hard,vers=4.1,timeo=600,retrans=2,local_lock=none'))
         self.assertEqual(report['clientRetry'], 'hard')

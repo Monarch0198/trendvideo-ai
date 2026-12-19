@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import pwd
 import re
 import stat
 import signal
@@ -184,6 +185,25 @@ def persistence(root, seed):
         os.close(parent)
 
 
+def volume_info(root, mode, nfs):
+    uid = os.geteuid()
+    try:
+        postgres_user = pwd.getpwuid(uid).pw_name == 'postgres'
+    except KeyError:
+        postgres_user = None
+    result = {'mode': mode, 'nfsMagic': nfs, 'uid': uid, 'postgresUser': postgres_user,
+              'writable': os.access(root, os.W_OK | os.X_OK), 'projectQuota': 'unverified'}
+    # A shared filesystem may expose pool-wide counters, not a tenant's allowance.
+    try:
+        fs = os.statvfs(root)
+        if fs.f_frsize > 0 and 0 <= fs.f_bavail <= fs.f_blocks:
+            result.update(fsTotalBytes=fs.f_blocks * fs.f_frsize,
+                          fsAvailableBytes=fs.f_bavail * fs.f_frsize)
+    except OSError:
+        pass  # Keep the independent mount and permissions checks available.
+    return result
+
+
 def run(root, mode):
     os.umask(0o077)
     require(mode in ('inspect', 'exercise', 'seed', 'verify') and os.geteuid() != 0)
@@ -195,8 +215,7 @@ def run(root, mode):
                                     stderr=subprocess.DEVNULL, text=True).strip()
     nfs = report['views']['mountinfo']['filesystem'] in ('nfs', 'nfs4')
     require(nfs == (magic == '6969'))
-    print('TV_VOLUME', json.dumps({'nfsMagic': magic == '6969', 'uid': os.geteuid(),
-                                   'writable': os.access(root, os.W_OK | os.X_OK)}), flush=True)
+    print('TV_VOLUME', json.dumps(volume_info(root, mode, nfs)), flush=True)
     if mode == 'inspect':
         return
     # Never inspect file contents outside a dedicated synthetic volume.
