@@ -1,0 +1,5 @@
+**
+!tests/amvera_pg_lab.py
+!probes/amvera-pg-lab/*.py
+!probes/amvera-storage/probe.py
+!docs/amvera-pg17-lab.zip
